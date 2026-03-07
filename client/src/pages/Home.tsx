@@ -6,7 +6,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogT
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Trophy, Users, Crosshair, Plus, Swords, Save } from "lucide-react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Trophy, Users, Crosshair, Plus, Swords, Save, BarChart3, Zap } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
 // Types
@@ -26,6 +27,18 @@ type Match = {
   stats: MatchStats;
   winnerId: string | null;
   nextMatchId: string | null; // ID of the match the winner goes to
+};
+
+type PlayerAggregatedStats = {
+  playerId: string;
+  playerName: string;
+  teamId: string;
+  teamName: string;
+  teamColor: string;
+  totalKills: number;
+  totalDeaths: number;
+  kd: number;
+  matchesPlayed: number;
 };
 
 const INITIAL_BRACKET: Match[] = [
@@ -48,6 +61,7 @@ export default function Home() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [matches, setMatches] = useState<Match[]>(INITIAL_BRACKET);
   const [isLoaded, setIsLoaded] = useState(false);
+  const [activeTab, setActiveTab] = useState("tournament");
 
   // Forms State
   const [newTeamName, setNewTeamName] = useState("");
@@ -73,6 +87,56 @@ export default function Home() {
       localStorage.setItem("cs2-matches", JSON.stringify(matches));
     }
   }, [teams, matches, isLoaded]);
+
+  // Aggregate player stats from all matches
+  const aggregatePlayerStats = (): PlayerAggregatedStats[] => {
+    const statsMap = new Map<string, { playerId: string; playerName: string; teamId: string; kills: number; deaths: number; matches: number }>();
+    
+    teams.forEach(team => {
+      team.players.forEach(player => {
+        statsMap.set(player.id, {
+          playerId: player.id,
+          playerName: player.name,
+          teamId: team.id,
+          kills: 0,
+          deaths: 0,
+          matches: 0
+        });
+      });
+    });
+
+    // Go through all matches and aggregate stats
+    matches.forEach(match => {
+      Object.entries(match.stats).forEach(([playerId, stats]) => {
+        const existing = statsMap.get(playerId);
+        if (existing) {
+          existing.kills += stats.kills;
+          existing.deaths += stats.deaths;
+          existing.matches += 1;
+        }
+      });
+    });
+
+    // Convert to array and calculate K/D
+    const result: PlayerAggregatedStats[] = Array.from(statsMap.values())
+      .filter(stat => stat.matches > 0) // Only players who have played
+      .map(stat => {
+        const team = teams.find(t => t.id === stat.teamId);
+        return {
+          playerId: stat.playerId,
+          playerName: stat.playerName,
+          teamId: stat.teamId,
+          teamName: team?.name || "Unknown",
+          teamColor: team?.color || "#999999",
+          totalKills: stat.kills,
+          totalDeaths: stat.deaths,
+          kd: stat.deaths === 0 ? stat.kills : parseFloat((stat.kills / stat.deaths).toFixed(2)),
+          matchesPlayed: stat.matches
+        };
+      });
+
+    return result;
+  };
 
   // Actions
   const handleAddTeam = () => {
@@ -115,13 +179,11 @@ export default function Home() {
       return;
     }
     
-    // Simple assignment for 4 or 8 teams logic. 
-    // Just filling Round 1 slots.
     const newMatches = JSON.parse(JSON.stringify(INITIAL_BRACKET)) as Match[];
     
     let matchIdx = 0;
     for (let i = 0; i < teams.length; i += 2) {
-      if (matchIdx < 4) { // Only first 4 matches are R1
+      if (matchIdx < 4) {
         newMatches[matchIdx].teamAId = teams[i]?.id || null;
         newMatches[matchIdx].teamBId = teams[i+1]?.id || null;
         matchIdx++;
@@ -150,24 +212,20 @@ export default function Home() {
       const match = newMatches[matchIdx];
       const updatedMatch = { ...match, ...updates };
       
-      // Determine winner if scores are different and maybe we want to advance them
       if (updatedMatch.scoreA > updatedMatch.scoreB) {
         updatedMatch.winnerId = updatedMatch.teamAId;
       } else if (updatedMatch.scoreB > updatedMatch.scoreA) {
         updatedMatch.winnerId = updatedMatch.teamBId;
       } else {
-        updatedMatch.winnerId = null; // Draw or unplayed
+        updatedMatch.winnerId = null;
       }
 
       newMatches[matchIdx] = updatedMatch;
 
-      // Advance winner to next match if applicable
       if (updatedMatch.winnerId && updatedMatch.nextMatchId) {
         const nextMatchIdx = newMatches.findIndex(m => m.id === updatedMatch.nextMatchId);
         if (nextMatchIdx !== -1) {
           const nextMatch = { ...newMatches[nextMatchIdx] };
-          // Are we teamA or teamB in the next match? 
-          // Usually even matchIndex goes to teamA, odd to teamB
           if (match.matchIndex % 2 === 0) {
             nextMatch.teamAId = updatedMatch.winnerId;
           } else {
@@ -200,171 +258,277 @@ export default function Home() {
         </Button>
       </header>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* Left Column: Management */}
-        <div className="space-y-6">
-          <Card className="border-primary/20 bg-card/50 backdrop-blur">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-xl">
-                <Users className="w-5 h-5 text-primary" />
-                Управление командами
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-6">
-              {/* Add Team */}
-              <div className="space-y-3 p-4 rounded-lg bg-background/50 border border-border">
-                <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Новая команда</h3>
-                <div className="space-y-2">
-                  <div className="flex gap-2">
-                    <Input 
-                      placeholder="Название команды" 
-                      value={newTeamName}
-                      onChange={(e) => setNewTeamName(e.target.value)}
-                      className="bg-background"
-                      data-testid="input-team-name"
-                    />
-                    <Input 
-                      type="color" 
-                      value={newTeamColor}
-                      onChange={(e) => setNewTeamColor(e.target.value)}
-                      className="w-14 p-1 cursor-pointer bg-background"
-                      data-testid="input-team-color"
-                    />
-                  </div>
-                  <Button onClick={handleAddTeam} className="w-full" data-testid="button-add-team">
-                    <Plus className="w-4 h-4 mr-2" /> Добавить команду
-                  </Button>
-                </div>
-              </div>
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+        <TabsList className="bg-card/50 border border-border">
+          <TabsTrigger value="tournament" className="flex items-center gap-2">
+            <Trophy className="w-4 h-4" /> Турнир
+          </TabsTrigger>
+          <TabsTrigger value="stats" className="flex items-center gap-2">
+            <BarChart3 className="w-4 h-4" /> Статистика
+          </TabsTrigger>
+        </TabsList>
 
-              {/* Add Players */}
-              <div className="space-y-3 p-4 rounded-lg bg-background/50 border border-border">
-                <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Состав (2v2)</h3>
-                <div className="space-y-3">
-                  <Select value={selectedTeamId} onValueChange={setSelectedTeamId}>
-                    <SelectTrigger className="bg-background">
-                      <SelectValue placeholder="Выберите команду" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {teams.map(team => (
-                        <SelectItem key={team.id} value={team.id}>
-                          <div className="flex items-center gap-2">
-                            <div className="w-3 h-3 rounded-full" style={{ backgroundColor: team.color }}></div>
-                            {team.name}
-                          </div>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Input 
-                      placeholder="Ник Игрок 1" 
-                      value={player1Name}
-                      onChange={(e) => setPlayer1Name(e.target.value)}
-                      className="bg-background"
-                    />
-                    <Input 
-                      placeholder="Ник Игрок 2" 
-                      value={player2Name}
-                      onChange={(e) => setPlayer2Name(e.target.value)}
-                      className="bg-background"
-                    />
-                  </div>
-                  <Button onClick={handleAddPlayers} variant="secondary" className="w-full">
-                    <Users className="w-4 h-4 mr-2" /> Назначить игроков
-                  </Button>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="border-border bg-card/50 backdrop-blur">
-            <CardHeader className="flex flex-row items-center justify-between">
-              <CardTitle className="text-lg">Список команд ({teams.length})</CardTitle>
-              <Button size="sm" onClick={generateBracket} data-testid="button-generate-bracket">
-                Создать сетку
-              </Button>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-3 max-h-[300px] overflow-y-auto pr-2">
-                {teams.length === 0 && (
-                  <div className="text-center p-4 text-muted-foreground border border-dashed rounded-lg">
-                    Команд пока нет
-                  </div>
-                )}
-                {teams.map(team => (
-                  <div key={team.id} className="flex flex-col p-3 rounded-lg border border-border bg-background/50 relative overflow-hidden group">
-                    <div className="absolute left-0 top-0 bottom-0 w-1" style={{ backgroundColor: team.color }}></div>
-                    <div className="flex items-center justify-between ml-2">
-                      <span className="font-bold text-lg">{team.name}</span>
-                    </div>
-                    <div className="ml-2 mt-2 flex gap-4 text-sm text-muted-foreground">
-                      {team.players.length > 0 ? (
-                        team.players.map((p, i) => (
-                          <div key={p.id} className="flex items-center gap-1">
-                            <Crosshair className="w-3 h-3" />
-                            {p.name}
-                          </div>
-                        ))
-                      ) : (
-                        <span className="italic opacity-50">Нет игроков</span>
-                      )}
+        <TabsContent value="tournament" className="space-y-8">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            {/* Left Column: Management */}
+            <div className="space-y-6">
+              <Card className="border-primary/20 bg-card/50 backdrop-blur">
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-xl">
+                    <Users className="w-5 h-5 text-primary" />
+                    Управление командами
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-6">
+                  {/* Add Team */}
+                  <div className="space-y-3 p-4 rounded-lg bg-background/50 border border-border">
+                    <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Новая команда</h3>
+                    <div className="space-y-2">
+                      <div className="flex gap-2">
+                        <Input 
+                          placeholder="Название команды" 
+                          value={newTeamName}
+                          onChange={(e) => setNewTeamName(e.target.value)}
+                          className="bg-background"
+                          data-testid="input-team-name"
+                        />
+                        <Input 
+                          type="color" 
+                          value={newTeamColor}
+                          onChange={(e) => setNewTeamColor(e.target.value)}
+                          className="w-14 p-1 cursor-pointer bg-background"
+                          data-testid="input-team-color"
+                        />
+                      </div>
+                      <Button onClick={handleAddTeam} className="w-full" data-testid="button-add-team">
+                        <Plus className="w-4 h-4 mr-2" /> Добавить команду
+                      </Button>
                     </div>
                   </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-        </div>
 
-        {/* Right Column: Bracket */}
-        <div className="lg:col-span-2 overflow-x-auto pb-4">
-          <div className="min-w-[800px] bg-card/30 rounded-xl border border-border/50 p-8 backdrop-blur">
-            <h2 className="text-2xl font-display font-bold mb-8 text-center tracking-widest text-primary">СЕТКА ПЛЕЙ-ОФФ</h2>
-            
-            <div className="flex justify-between relative">
-              {/* Round 1 */}
-              <div className="flex flex-col justify-around gap-8 w-64 z-10">
-                {matches.filter(m => m.round === 1).map(match => (
-                  <MatchCard 
-                    key={match.id} 
-                    match={match} 
-                    teams={teams} 
-                    onUpdate={(updates) => updateMatchScore(match.id, updates)} 
-                  />
-                ))}
-              </div>
+                  {/* Add Players */}
+                  <div className="space-y-3 p-4 rounded-lg bg-background/50 border border-border">
+                    <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Состав (2v2)</h3>
+                    <div className="space-y-3">
+                      <Select value={selectedTeamId} onValueChange={setSelectedTeamId}>
+                        <SelectTrigger className="bg-background">
+                          <SelectValue placeholder="Выберите команду" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {teams.map(team => (
+                            <SelectItem key={team.id} value={team.id}>
+                              <div className="flex items-center gap-2">
+                                <div className="w-3 h-3 rounded-full" style={{ backgroundColor: team.color }}></div>
+                                {team.name}
+                              </div>
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <div className="grid grid-cols-2 gap-2">
+                        <Input 
+                          placeholder="Ник Игрок 1" 
+                          value={player1Name}
+                          onChange={(e) => setPlayer1Name(e.target.value)}
+                          className="bg-background"
+                        />
+                        <Input 
+                          placeholder="Ник Игрок 2" 
+                          value={player2Name}
+                          onChange={(e) => setPlayer2Name(e.target.value)}
+                          className="bg-background"
+                        />
+                      </div>
+                      <Button onClick={handleAddPlayers} variant="secondary" className="w-full">
+                        <Users className="w-4 h-4 mr-2" /> Назначить игроков
+                      </Button>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
 
-              {/* Connecting Lines R1->R2 could be drawn here, skipping complex SVG for now to keep it clean */}
-              
-              {/* Round 2 */}
-              <div className="flex flex-col justify-around gap-8 w-64 z-10">
-                {matches.filter(m => m.round === 2).map(match => (
-                  <MatchCard 
-                    key={match.id} 
-                    match={match} 
-                    teams={teams} 
-                    onUpdate={(updates) => updateMatchScore(match.id, updates)} 
-                  />
-                ))}
-              </div>
+              <Card className="border-border bg-card/50 backdrop-blur">
+                <CardHeader className="flex flex-row items-center justify-between">
+                  <CardTitle className="text-lg">Список команд ({teams.length})</CardTitle>
+                  <Button size="sm" onClick={generateBracket} data-testid="button-generate-bracket">
+                    Создать сетку
+                  </Button>
+                </CardHeader>
+                <CardContent>
+                  <div className="space-y-3 max-h-[300px] overflow-y-auto pr-2">
+                    {teams.length === 0 && (
+                      <div className="text-center p-4 text-muted-foreground border border-dashed rounded-lg">
+                        Команд пока нет
+                      </div>
+                    )}
+                    {teams.map(team => (
+                      <div key={team.id} className="flex flex-col p-3 rounded-lg border border-border bg-background/50 relative overflow-hidden group">
+                        <div className="absolute left-0 top-0 bottom-0 w-1" style={{ backgroundColor: team.color }}></div>
+                        <div className="flex items-center justify-between ml-2">
+                          <span className="font-bold text-lg">{team.name}</span>
+                        </div>
+                        <div className="ml-2 mt-2 flex gap-4 text-sm text-muted-foreground">
+                          {team.players.length > 0 ? (
+                            team.players.map((p, i) => (
+                              <div key={p.id} className="flex items-center gap-1">
+                                <Crosshair className="w-3 h-3" />
+                                {p.name}
+                              </div>
+                            ))
+                          ) : (
+                            <span className="italic opacity-50">Нет игроков</span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
 
-              {/* Round 3 (Final) */}
-              <div className="flex flex-col justify-around gap-8 w-64 z-10">
-                {matches.filter(m => m.round === 3).map(match => (
-                  <MatchCard 
-                    key={match.id} 
-                    match={match} 
-                    teams={teams} 
-                    isFinal
-                    onUpdate={(updates) => updateMatchScore(match.id, updates)} 
-                  />
-                ))}
+            {/* Right Column: Bracket */}
+            <div className="lg:col-span-2 overflow-x-auto pb-4">
+              <div className="min-w-[800px] bg-card/30 rounded-xl border border-border/50 p-8 backdrop-blur">
+                <h2 className="text-2xl font-display font-bold mb-8 text-center tracking-widest text-primary">СЕТКА ПЛЕЙ-ОФФ</h2>
+                
+                <div className="flex justify-between relative">
+                  {/* Round 1 */}
+                  <div className="flex flex-col justify-around gap-8 w-64 z-10">
+                    {matches.filter(m => m.round === 1).map(match => (
+                      <MatchCard 
+                        key={match.id} 
+                        match={match} 
+                        teams={teams} 
+                        onUpdate={(updates) => updateMatchScore(match.id, updates)} 
+                      />
+                    ))}
+                  </div>
+                  
+                  {/* Round 2 */}
+                  <div className="flex flex-col justify-around gap-8 w-64 z-10">
+                    {matches.filter(m => m.round === 2).map(match => (
+                      <MatchCard 
+                        key={match.id} 
+                        match={match} 
+                        teams={teams} 
+                        onUpdate={(updates) => updateMatchScore(match.id, updates)} 
+                      />
+                    ))}
+                  </div>
+
+                  {/* Round 3 (Final) */}
+                  <div className="flex flex-col justify-around gap-8 w-64 z-10">
+                    {matches.filter(m => m.round === 3).map(match => (
+                      <MatchCard 
+                        key={match.id} 
+                        match={match} 
+                        teams={teams} 
+                        isFinal
+                        onUpdate={(updates) => updateMatchScore(match.id, updates)} 
+                      />
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      </div>
+        </TabsContent>
+
+        <TabsContent value="stats" className="space-y-6">
+          <StatisticsView playerStats={aggregatePlayerStats()} />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+// Statistics Component
+function StatisticsView({ playerStats }: { playerStats: PlayerAggregatedStats[] }) {
+  const topByKD = [...playerStats].sort((a, b) => b.kd - a.kd);
+  const topByKills = [...playerStats].sort((a, b) => b.totalKills - a.totalKills);
+
+  if (playerStats.length === 0) {
+    return (
+      <Card className="border-border bg-card/50 backdrop-blur">
+        <CardContent className="pt-8">
+          <div className="text-center py-12 text-muted-foreground">
+            <BarChart3 className="w-12 h-12 mx-auto mb-4 opacity-50" />
+            <p>Нет статистики. Играйте матчи и вводите результаты!</p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+      {/* Top K/D */}
+      <Card className="border-primary/20 bg-card/50 backdrop-blur">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Zap className="w-5 h-5 text-primary" />
+            Топ по K/D
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="space-y-2">
+            {topByKD.slice(0, 10).map((player, idx) => (
+              <div key={player.playerId} className="flex items-center justify-between p-3 rounded-lg border border-border/50 bg-background/50 hover:bg-background/80 transition-colors">
+                <div className="flex items-center gap-3 flex-1 min-w-0">
+                  <div className="w-6 h-6 rounded-full bg-primary/20 flex items-center justify-center flex-shrink-0 font-display font-bold text-sm">
+                    {idx + 1}
+                  </div>
+                  <div className="flex flex-col gap-0.5 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: player.teamColor }}></div>
+                      <span className="font-semibold truncate">{player.playerName}</span>
+                    </div>
+                    <span className="text-xs text-muted-foreground">{player.teamName} • {player.matchesPlayed} матчей</span>
+                  </div>
+                </div>
+                <div className="flex flex-col items-end gap-1 flex-shrink-0">
+                  <span className="font-display font-bold text-lg text-primary">{player.kd}</span>
+                  <span className="text-xs text-muted-foreground">{player.totalKills}K / {player.totalDeaths}D</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Top Kills */}
+      <Card className="border-primary/20 bg-card/50 backdrop-blur">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Trophy className="w-5 h-5 text-primary" />
+            Топ по Килам
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="space-y-2">
+            {topByKills.slice(0, 10).map((player, idx) => (
+              <div key={player.playerId} className="flex items-center justify-between p-3 rounded-lg border border-border/50 bg-background/50 hover:bg-background/80 transition-colors">
+                <div className="flex items-center gap-3 flex-1 min-w-0">
+                  <div className="w-6 h-6 rounded-full bg-primary/20 flex items-center justify-center flex-shrink-0 font-display font-bold text-sm">
+                    {idx + 1}
+                  </div>
+                  <div className="flex flex-col gap-0.5 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: player.teamColor }}></div>
+                      <span className="font-semibold truncate">{player.playerName}</span>
+                    </div>
+                    <span className="text-xs text-muted-foreground">{player.teamName} • {player.matchesPlayed} матчей</span>
+                  </div>
+                </div>
+                <div className="flex flex-col items-end gap-1 flex-shrink-0">
+                  <span className="font-display font-bold text-lg text-primary">{player.totalKills}</span>
+                  <span className="text-xs text-muted-foreground">K/D {player.kd}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
     </div>
   );
 }
@@ -378,10 +542,8 @@ function MatchCard({ match, teams, onUpdate, isFinal = false }: { match: Match, 
   const [localScoreA, setLocalScoreA] = useState(match.scoreA.toString());
   const [localScoreB, setLocalScoreB] = useState(match.scoreB.toString());
   
-  // Local state for stats editing in modal
   const [localStats, setLocalStats] = useState<MatchStats>(match.stats || {});
 
-  // Sync when opening modal
   useEffect(() => {
     if (isOpen) {
       setLocalScoreA(match.scoreA.toString());
