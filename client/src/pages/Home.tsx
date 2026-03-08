@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Trophy, Users, Crosshair, Plus, Swords, Save, BarChart3, Zap, Wand2, Users2 } from "lucide-react";
+import { Trophy, Users, Crosshair, Plus, Swords, Save, BarChart3, Zap, Wand2, Users2, Trash2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import PickBan from "./PickBan";
 import Players from "./Players";
@@ -63,6 +63,8 @@ export default function Home() {
   const [isLoaded, setIsLoaded] = useState(false);
   const [activeTab, setActiveTab] = useState("tournament");
   const [selectedPlayerProfile, setSelectedPlayerProfile] = useState<PlayerProfile | null>(null);
+  const [selectedPickBanTeamA, setSelectedPickBanTeamA] = useState<string>("");
+  const [selectedPickBanTeamB, setSelectedPickBanTeamB] = useState<string>("");
 
   const [newTeamName, setNewTeamName] = useState("");
   const [newTeamColor, setNewTeamColor] = useState("#ea580c");
@@ -84,6 +86,14 @@ export default function Home() {
       localStorage.setItem("cs2-matches", JSON.stringify(matches));
     }
   }, [teams, matches, isLoaded]);
+
+  // Initialize pick/ban teams
+  useEffect(() => {
+    if (teams.length >= 2 && !selectedPickBanTeamA) {
+      setSelectedPickBanTeamA(teams[0].id);
+      setSelectedPickBanTeamB(teams[1].id);
+    }
+  }, [teams, selectedPickBanTeamA]);
 
   const aggregatePlayerStats = (): PlayerProfile[] => {
     const statsMap = new Map<string, { playerId: string; playerName: string; teamId: string; kills: number; deaths: number; matches: number }>();
@@ -151,6 +161,16 @@ export default function Home() {
     setTeams([...teams, newTeam]);
     setNewTeamName("");
     toast({ title: "Команда добавлена", description: `Команда ${newTeamName} успешно создана.` });
+  };
+
+  const handleDeleteTeam = (teamId: string) => {
+    const team = teams.find(t => t.id === teamId);
+    if (!team) return;
+    
+    if (confirm(`Вы уверены? Это удалит команду "${team.name}" со всеми игроками и статистикой.`)) {
+      setTeams(teams.filter(t => t.id !== teamId));
+      toast({ title: "Команда удалена", description: `Команда ${team.name} удалена.` });
+    }
   };
 
   const handleAddPlayers = () => {
@@ -365,23 +385,33 @@ export default function Home() {
                       </div>
                     )}
                     {teams.map(team => (
-                      <div key={team.id} className="flex flex-col p-3 rounded-lg border border-border bg-background/50 relative overflow-hidden group">
-                        <div className="absolute left-0 top-0 bottom-0 w-1" style={{ backgroundColor: team.color }}></div>
-                        <div className="flex items-center justify-between ml-2">
-                          <span className="font-bold text-lg">{team.name}</span>
+                      <div key={team.id} className="flex items-center justify-between p-3 rounded-lg border border-border bg-background/50 group">
+                        <div className="flex-1 flex flex-col">
+                          <div className="flex items-center gap-2">
+                            <div className="w-2 h-2 rounded-full" style={{ backgroundColor: team.color }}></div>
+                            <span className="font-bold text-lg">{team.name}</span>
+                          </div>
+                          <div className="ml-4 mt-2 flex gap-4 text-sm text-muted-foreground">
+                            {team.players.length > 0 ? (
+                              team.players.map((p) => (
+                                <div key={p.id} className="flex items-center gap-1">
+                                  <Crosshair className="w-3 h-3" />
+                                  {p.name}
+                                </div>
+                              ))
+                            ) : (
+                              <span className="italic opacity-50">Нет игроков</span>
+                            )}
+                          </div>
                         </div>
-                        <div className="ml-2 mt-2 flex gap-4 text-sm text-muted-foreground">
-                          {team.players.length > 0 ? (
-                            team.players.map((p, i) => (
-                              <div key={p.id} className="flex items-center gap-1">
-                                <Crosshair className="w-3 h-3" />
-                                {p.name}
-                              </div>
-                            ))
-                          ) : (
-                            <span className="italic opacity-50">Нет игроков</span>
-                          )}
-                        </div>
+                        <Button 
+                          size="sm" 
+                          variant="ghost" 
+                          onClick={() => handleDeleteTeam(team.id)}
+                          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </Button>
                       </div>
                     ))}
                   </div>
@@ -441,7 +471,13 @@ export default function Home() {
               </CardContent>
             </Card>
           ) : (
-            <PickBan teams={teams} />
+            <PickBan 
+              teams={teams}
+              selectedTeamA={selectedPickBanTeamA}
+              selectedTeamB={selectedPickBanTeamB}
+              onTeamAChange={setSelectedPickBanTeamA}
+              onTeamBChange={setSelectedPickBanTeamB}
+            />
           )}
         </TabsContent>
 

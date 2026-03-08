@@ -2,13 +2,15 @@ import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Timer, ChevronRight, RotateCcw } from "lucide-react";
 
 type Team = { id: string; name: string; color: string; players: any[] };
 
 type PickBanState = {
-  phase: "teamA_ban" | "teamB_ban" | "teamA_pick" | "teamB_pick" | "teamA_pick3" | "completed";
-  round: number;
+  teamAId: string;
+  teamBId: string;
+  phase: "teamA_ban1" | "teamB_ban1" | "teamA_ban2" | "teamB_ban2" | "teamA_pick" | "teamB_pick" | "teamA_pick3" | "completed";
   bannedMaps: string[];
   pickedMaps: string[];
   timeRemaining: number;
@@ -41,10 +43,17 @@ const MAP_EMOJIS: Record<string, string> = {
   "de_lake": "🌲"
 };
 
-export default function PickBan({ teams }: { teams: Team[] }) {
+export default function PickBan({ teams, selectedTeamA, selectedTeamB, onTeamAChange, onTeamBChange }: { 
+  teams: Team[];
+  selectedTeamA: string;
+  selectedTeamB: string;
+  onTeamAChange: (id: string) => void;
+  onTeamBChange: (id: string) => void;
+}) {
   const [state, setState] = useState<PickBanState>({
-    phase: "teamA_ban",
-    round: 1,
+    teamAId: selectedTeamA,
+    teamBId: selectedTeamB,
+    phase: "teamA_ban1",
     bannedMaps: [],
     pickedMaps: [],
     timeRemaining: 30,
@@ -53,19 +62,36 @@ export default function PickBan({ teams }: { teams: Team[] }) {
 
   const [isLoaded, setIsLoaded] = useState(false);
 
-  // Load state
+  // Update state when selected teams change
   useEffect(() => {
-    const saved = localStorage.getItem("cs2-pickban");
-    if (saved) setState(JSON.parse(saved));
+    if (selectedTeamA && selectedTeamB) {
+      const key = `cs2-pickban-${selectedTeamA}-${selectedTeamB}`;
+      const saved = localStorage.getItem(key);
+      if (saved) {
+        setState(JSON.parse(saved));
+      } else {
+        setState(prev => ({
+          ...prev,
+          teamAId: selectedTeamA,
+          teamBId: selectedTeamB,
+          phase: "teamA_ban1",
+          bannedMaps: [],
+          pickedMaps: [],
+          timeRemaining: 30,
+          history: []
+        }));
+      }
+    }
     setIsLoaded(true);
-  }, []);
+  }, [selectedTeamA, selectedTeamB]);
 
   // Save state
   useEffect(() => {
-    if (isLoaded) {
-      localStorage.setItem("cs2-pickban", JSON.stringify(state));
+    if (isLoaded && selectedTeamA && selectedTeamB) {
+      const key = `cs2-pickban-${selectedTeamA}-${selectedTeamB}`;
+      localStorage.setItem(key, JSON.stringify(state));
     }
-  }, [state, isLoaded]);
+  }, [state, isLoaded, selectedTeamA, selectedTeamB]);
 
   // Timer
   useEffect(() => {
@@ -73,7 +99,6 @@ export default function PickBan({ teams }: { teams: Team[] }) {
     const timer = setInterval(() => {
       setState(prev => {
         if (prev.timeRemaining <= 1) {
-          // Auto-advance or skip
           return advancePhase(prev);
         }
         return { ...prev, timeRemaining: prev.timeRemaining - 1 };
@@ -84,10 +109,12 @@ export default function PickBan({ teams }: { teams: Team[] }) {
 
   const advancePhase = (current: PickBanState): PickBanState => {
     const nextPhase: Record<string, PickBanState["phase"]> = {
-      "teamA_ban": "teamB_ban",
-      "teamB_ban": "teamA_pick",
+      "teamA_ban1": "teamB_ban1",
+      "teamB_ban1": "teamA_ban2",
+      "teamA_ban2": "teamB_ban2",
+      "teamB_ban2": "teamA_pick",
       "teamA_pick": "teamB_pick",
-      "teamB_pick": current.pickedMaps.length === 1 ? "teamA_pick3" : "completed",
+      "teamB_pick": current.pickedMaps.length === 2 ? "teamA_pick3" : "completed",
       "teamA_pick3": "completed"
     };
 
@@ -104,8 +131,7 @@ export default function PickBan({ teams }: { teams: Team[] }) {
 
     const isBanPhase = state.phase.includes("ban");
     const action = isBanPhase ? "забанила" : "выбрала";
-    const actionEng = isBanPhase ? "banned" : "picked";
-    const teamName = state.phase.startsWith("teamA") ? teams[0]?.name : teams[1]?.name;
+    const teamName = (state.phase.includes("teamA") ? teams.find(t => t.id === selectedTeamA)?.name : teams.find(t => t.id === selectedTeamB)?.name) || "Команда";
     const historyMsg = `${teamName} ${action} ${mapName}`;
 
     const newState = {
@@ -122,8 +148,9 @@ export default function PickBan({ teams }: { teams: Team[] }) {
 
   const handleReset = () => {
     setState({
-      phase: "teamA_ban",
-      round: 1,
+      teamAId: selectedTeamA,
+      teamBId: selectedTeamB,
+      phase: "teamA_ban1",
       bannedMaps: [],
       pickedMaps: [],
       timeRemaining: 30,
@@ -132,28 +159,82 @@ export default function PickBan({ teams }: { teams: Team[] }) {
   };
 
   const getPhaseLabel = (): string => {
+    const teamAName = teams.find(t => t.id === selectedTeamA)?.name || "Команда А";
+    const teamBName = teams.find(t => t.id === selectedTeamB)?.name || "Команда Б";
+    
     const phaseLabels: Record<PickBanState["phase"], string> = {
-      "teamA_ban": `${teams[0]?.name || "Команда А"} — БАН`,
-      "teamB_ban": `${teams[1]?.name || "Команда Б"} — БАН`,
-      "teamA_pick": `${teams[0]?.name || "Команда А"} — ПИК`,
-      "teamB_pick": `${teams[1]?.name || "Команда Б"} — ПИК`,
-      "teamA_pick3": `${teams[0]?.name || "Команда А"} — ПИК (Финал)`,
+      "teamA_ban1": `${teamAName} — БАН 1`,
+      "teamB_ban1": `${teamBName} — БАН 1`,
+      "teamA_ban2": `${teamAName} — БАН 2`,
+      "teamB_ban2": `${teamBName} — БАН 2`,
+      "teamA_pick": `${teamAName} — ПИК 1`,
+      "teamB_pick": `${teamBName} — ПИК 2`,
+      "teamA_pick3": `${teamAName} — ПИК 3 (Финал)`,
       "completed": "ЗАВЕРШЕНО"
     };
     return phaseLabels[state.phase];
   };
 
   const getPhaseTeamColor = (): string => {
-    if (state.phase.startsWith("teamA")) return teams[0]?.color || "#ea580c";
-    if (state.phase.startsWith("teamB")) return teams[1]?.color || "#ea580c";
+    if (state.phase.includes("teamA")) return teams.find(t => t.id === selectedTeamA)?.color || "#ea580c";
+    if (state.phase.includes("teamB")) return teams.find(t => t.id === selectedTeamB)?.color || "#ea580c";
     return "#ea580c";
   };
 
   const availableMaps = MAPS.filter(m => !state.bannedMaps.includes(m) && !state.pickedMaps.includes(m));
   const isBanPhase = state.phase.includes("ban");
+  const teamAName = teams.find(t => t.id === selectedTeamA)?.name || "Команда А";
+  const teamBName = teams.find(t => t.id === selectedTeamB)?.name || "Команда Б";
 
   return (
     <div className="space-y-6">
+      {/* Team Selection */}
+      <Card className="border-border bg-card/50 backdrop-blur">
+        <CardHeader>
+          <CardTitle className="text-lg">Выбор команд для пик/бана</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="text-sm text-muted-foreground mb-2 block">Команда А</label>
+              <Select value={selectedTeamA} onValueChange={onTeamAChange}>
+                <SelectTrigger className="bg-background">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {teams.map(team => (
+                    <SelectItem key={team.id} value={team.id}>
+                      <div className="flex items-center gap-2">
+                        <div className="w-2 h-2 rounded-full" style={{ backgroundColor: team.color }}></div>
+                        {team.name}
+                      </div>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <label className="text-sm text-muted-foreground mb-2 block">Команда Б</label>
+              <Select value={selectedTeamB} onValueChange={onTeamBChange}>
+                <SelectTrigger className="bg-background">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {teams.map(team => (
+                    <SelectItem key={team.id} value={team.id}>
+                      <div className="flex items-center gap-2">
+                        <div className="w-2 h-2 rounded-full" style={{ backgroundColor: team.color }}></div>
+                        {team.name}
+                      </div>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
       {/* Main Pick/Ban Arena */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Maps Grid (Left + Center) */}
@@ -259,7 +340,7 @@ export default function PickBan({ teams }: { teams: Team[] }) {
             </CardHeader>
             <CardContent className="space-y-4">
               <div>
-                <div className="text-xs text-muted-foreground uppercase mb-2">Забанено ({state.bannedMaps.length})</div>
+                <div className="text-xs text-muted-foreground uppercase mb-2">Забанено ({state.bannedMaps.length}/4)</div>
                 <div className="space-y-1">
                   {state.bannedMaps.map(map => (
                     <Badge key={map} variant="secondary" className="block text-center py-1">
@@ -271,7 +352,7 @@ export default function PickBan({ teams }: { teams: Team[] }) {
               </div>
               
               <div>
-                <div className="text-xs text-muted-foreground uppercase mb-2">Выбрано ({state.pickedMaps.length})</div>
+                <div className="text-xs text-muted-foreground uppercase mb-2">Выбрано ({state.pickedMaps.length}/3)</div>
                 <div className="space-y-1">
                   {state.pickedMaps.map((map, idx) => (
                     <Badge key={map} className="block text-center py-1 bg-primary/20 text-primary border-primary/30">
