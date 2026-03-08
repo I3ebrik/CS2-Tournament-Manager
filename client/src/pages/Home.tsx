@@ -7,29 +7,32 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Trophy, Users, Crosshair, Plus, Swords, Save, BarChart3, Zap } from "lucide-react";
+import { Trophy, Users, Crosshair, Plus, Swords, Save, BarChart3, Zap, Wand2, Users2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import PickBan from "./PickBan";
+import Players from "./Players";
+import PlayerProfile from "./PlayerProfile";
 
 // Types
 type Player = { id: string; name: string };
 type Team = { id: string; name: string; color: string; players: Player[] };
 type PlayerStats = { kills: number; deaths: number };
-type MatchStats = Record<string, PlayerStats>; // playerId -> stats
+type MatchStats = Record<string, PlayerStats>;
 
 type Match = {
   id: string;
   round: number;
-  matchIndex: number; // Position in round
+  matchIndex: number;
   teamAId: string | null;
   teamBId: string | null;
   scoreA: number;
   scoreB: number;
   stats: MatchStats;
   winnerId: string | null;
-  nextMatchId: string | null; // ID of the match the winner goes to
+  nextMatchId: string | null;
 };
 
-type PlayerAggregatedStats = {
+type PlayerProfile = {
   playerId: string;
   playerName: string;
   teamId: string;
@@ -39,39 +42,34 @@ type PlayerAggregatedStats = {
   totalDeaths: number;
   kd: number;
   matchesPlayed: number;
+  achievements: string[];
 };
 
 const INITIAL_BRACKET: Match[] = [
-  // Quarterfinals (Round 1)
   { id: "m1", round: 1, matchIndex: 0, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m5" },
   { id: "m2", round: 1, matchIndex: 1, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m5" },
   { id: "m3", round: 1, matchIndex: 2, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m6" },
   { id: "m4", round: 1, matchIndex: 3, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m6" },
-  // Semifinals (Round 2)
   { id: "m5", round: 2, matchIndex: 0, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m7" },
   { id: "m6", round: 2, matchIndex: 1, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m7" },
-  // Final (Round 3)
   { id: "m7", round: 3, matchIndex: 0, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: null },
 ];
 
 export default function Home() {
   const { toast } = useToast();
   
-  // State
   const [teams, setTeams] = useState<Team[]>([]);
   const [matches, setMatches] = useState<Match[]>(INITIAL_BRACKET);
   const [isLoaded, setIsLoaded] = useState(false);
   const [activeTab, setActiveTab] = useState("tournament");
+  const [selectedPlayerProfile, setSelectedPlayerProfile] = useState<PlayerProfile | null>(null);
 
-  // Forms State
   const [newTeamName, setNewTeamName] = useState("");
-  const [newTeamColor, setNewTeamColor] = useState("#ea580c"); // Default primary
-  
+  const [newTeamColor, setNewTeamColor] = useState("#ea580c");
   const [selectedTeamId, setSelectedTeamId] = useState<string>("");
   const [player1Name, setPlayer1Name] = useState("");
   const [player2Name, setPlayer2Name] = useState("");
 
-  // Load from LocalStorage
   useEffect(() => {
     const savedTeams = localStorage.getItem("cs2-teams");
     const savedMatches = localStorage.getItem("cs2-matches");
@@ -80,7 +78,6 @@ export default function Home() {
     setIsLoaded(true);
   }, []);
 
-  // Save to LocalStorage
   useEffect(() => {
     if (isLoaded) {
       localStorage.setItem("cs2-teams", JSON.stringify(teams));
@@ -88,8 +85,7 @@ export default function Home() {
     }
   }, [teams, matches, isLoaded]);
 
-  // Aggregate player stats from all matches
-  const aggregatePlayerStats = (): PlayerAggregatedStats[] => {
+  const aggregatePlayerStats = (): PlayerProfile[] => {
     const statsMap = new Map<string, { playerId: string; playerName: string; teamId: string; kills: number; deaths: number; matches: number }>();
     
     teams.forEach(team => {
@@ -105,7 +101,6 @@ export default function Home() {
       });
     });
 
-    // Go through all matches and aggregate stats
     matches.forEach(match => {
       Object.entries(match.stats).forEach(([playerId, stats]) => {
         const existing = statsMap.get(playerId);
@@ -117,11 +112,17 @@ export default function Home() {
       });
     });
 
-    // Convert to array and calculate K/D
-    const result: PlayerAggregatedStats[] = Array.from(statsMap.values())
-      .filter(stat => stat.matches > 0) // Only players who have played
+    const result: PlayerProfile[] = Array.from(statsMap.values())
+      .filter(stat => stat.matches > 0)
       .map(stat => {
         const team = teams.find(t => t.id === stat.teamId);
+        const achievements: string[] = [];
+        
+        if (stat.matches >= 5) achievements.push("Участник");
+        if (stat.kills > 50) achievements.push("Снайпер");
+        if (stat.matches >= 10) achievements.push("Ветеран");
+        if (stat.deaths > 0 && stat.kills / stat.deaths > 3) achievements.push("Лучший");
+
         return {
           playerId: stat.playerId,
           playerName: stat.playerName,
@@ -131,14 +132,14 @@ export default function Home() {
           totalKills: stat.kills,
           totalDeaths: stat.deaths,
           kd: stat.deaths === 0 ? stat.kills : parseFloat((stat.kills / stat.deaths).toFixed(2)),
-          matchesPlayed: stat.matches
+          matchesPlayed: stat.matches,
+          achievements
         };
       });
 
     return result;
   };
 
-  // Actions
   const handleAddTeam = () => {
     if (!newTeamName.trim()) return;
     const newTeam: Team = {
@@ -180,7 +181,6 @@ export default function Home() {
     }
     
     const newMatches = JSON.parse(JSON.stringify(INITIAL_BRACKET)) as Match[];
-    
     let matchIdx = 0;
     for (let i = 0; i < teams.length; i += 2) {
       if (matchIdx < 4) {
@@ -259,9 +259,15 @@ export default function Home() {
       </header>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="bg-card/50 border border-border">
+        <TabsList className="bg-card/50 border border-border grid w-full grid-cols-4">
           <TabsTrigger value="tournament" className="flex items-center gap-2">
             <Trophy className="w-4 h-4" /> Турнир
+          </TabsTrigger>
+          <TabsTrigger value="pickban" className="flex items-center gap-2">
+            <Wand2 className="w-4 h-4" /> Пик/Бан
+          </TabsTrigger>
+          <TabsTrigger value="players" className="flex items-center gap-2">
+            <Users2 className="w-4 h-4" /> Игроки
           </TabsTrigger>
           <TabsTrigger value="stats" className="flex items-center gap-2">
             <BarChart3 className="w-4 h-4" /> Статистика
@@ -270,7 +276,6 @@ export default function Home() {
 
         <TabsContent value="tournament" className="space-y-8">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-            {/* Left Column: Management */}
             <div className="space-y-6">
               <Card className="border-primary/20 bg-card/50 backdrop-blur">
                 <CardHeader>
@@ -280,7 +285,6 @@ export default function Home() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-6">
-                  {/* Add Team */}
                   <div className="space-y-3 p-4 rounded-lg bg-background/50 border border-border">
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Новая команда</h3>
                     <div className="space-y-2">
@@ -306,7 +310,6 @@ export default function Home() {
                     </div>
                   </div>
 
-                  {/* Add Players */}
                   <div className="space-y-3 p-4 rounded-lg bg-background/50 border border-border">
                     <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Состав (2v2)</h3>
                     <div className="space-y-3">
@@ -386,13 +389,11 @@ export default function Home() {
               </Card>
             </div>
 
-            {/* Right Column: Bracket */}
             <div className="lg:col-span-2 overflow-x-auto pb-4">
               <div className="min-w-[800px] bg-card/30 rounded-xl border border-border/50 p-8 backdrop-blur">
                 <h2 className="text-2xl font-display font-bold mb-8 text-center tracking-widest text-primary">СЕТКА ПЛЕЙ-ОФФ</h2>
                 
                 <div className="flex justify-between relative">
-                  {/* Round 1 */}
                   <div className="flex flex-col justify-around gap-8 w-64 z-10">
                     {matches.filter(m => m.round === 1).map(match => (
                       <MatchCard 
@@ -404,7 +405,6 @@ export default function Home() {
                     ))}
                   </div>
                   
-                  {/* Round 2 */}
                   <div className="flex flex-col justify-around gap-8 w-64 z-10">
                     {matches.filter(m => m.round === 2).map(match => (
                       <MatchCard 
@@ -416,7 +416,6 @@ export default function Home() {
                     ))}
                   </div>
 
-                  {/* Round 3 (Final) */}
                   <div className="flex flex-col justify-around gap-8 w-64 z-10">
                     {matches.filter(m => m.round === 3).map(match => (
                       <MatchCard 
@@ -434,6 +433,33 @@ export default function Home() {
           </div>
         </TabsContent>
 
+        <TabsContent value="pickban" className="space-y-6">
+          {teams.length < 2 ? (
+            <Card className="border-border bg-card/50">
+              <CardContent className="py-8 text-center text-muted-foreground">
+                Создайте минимум 2 команды для начала пик/бана
+              </CardContent>
+            </Card>
+          ) : (
+            <PickBan teams={teams} />
+          )}
+        </TabsContent>
+
+        <TabsContent value="players" className="space-y-6">
+          {selectedPlayerProfile ? (
+            <PlayerProfile 
+              profile={selectedPlayerProfile}
+              onBack={() => setSelectedPlayerProfile(null)}
+            />
+          ) : (
+            <Players 
+              teams={teams}
+              matches={matches}
+              onPlayerClick={(profile) => setSelectedPlayerProfile(profile)}
+            />
+          )}
+        </TabsContent>
+
         <TabsContent value="stats" className="space-y-6">
           <StatisticsView playerStats={aggregatePlayerStats()} />
         </TabsContent>
@@ -442,8 +468,7 @@ export default function Home() {
   );
 }
 
-// Statistics Component
-function StatisticsView({ playerStats }: { playerStats: PlayerAggregatedStats[] }) {
+function StatisticsView({ playerStats }: { playerStats: PlayerProfile[] }) {
   const topByKD = [...playerStats].sort((a, b) => b.kd - a.kd);
   const topByKills = [...playerStats].sort((a, b) => b.totalKills - a.totalKills);
 
@@ -462,7 +487,6 @@ function StatisticsView({ playerStats }: { playerStats: PlayerAggregatedStats[] 
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-      {/* Top K/D */}
       <Card className="border-primary/20 bg-card/50 backdrop-blur">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -496,7 +520,6 @@ function StatisticsView({ playerStats }: { playerStats: PlayerAggregatedStats[] 
         </CardContent>
       </Card>
 
-      {/* Top Kills */}
       <Card className="border-primary/20 bg-card/50 backdrop-blur">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -533,7 +556,6 @@ function StatisticsView({ playerStats }: { playerStats: PlayerAggregatedStats[] 
   );
 }
 
-// Subcomponent: Match Slot in Bracket
 function MatchCard({ match, teams, onUpdate, isFinal = false }: { match: Match, teams: Team[], onUpdate: (updates: Partial<Match>) => void, isFinal?: boolean }) {
   const teamA = teams.find(t => t.id === match.teamAId);
   const teamB = teams.find(t => t.id === match.teamBId);
@@ -541,7 +563,6 @@ function MatchCard({ match, teams, onUpdate, isFinal = false }: { match: Match, 
   const [isOpen, setIsOpen] = useState(false);
   const [localScoreA, setLocalScoreA] = useState(match.scoreA.toString());
   const [localScoreB, setLocalScoreB] = useState(match.scoreB.toString());
-  
   const [localStats, setLocalStats] = useState<MatchStats>(match.stats || {});
 
   useEffect(() => {
@@ -570,7 +591,6 @@ function MatchCard({ match, teams, onUpdate, isFinal = false }: { match: Match, 
       stats: localStats
     });
     setIsOpen(false);
-    console.log(`Saved Match ${match.id}:`, { scoreA: localScoreA, scoreB: localScoreB, stats: localStats });
   };
 
   return (
@@ -584,7 +604,6 @@ function MatchCard({ match, teams, onUpdate, isFinal = false }: { match: Match, 
       <div className={`bg-background border flex flex-col rounded-lg overflow-hidden shadow-lg transition-all
         ${match.winnerId ? 'border-primary/50 shadow-primary/10' : 'border-border'}`}>
         
-        {/* Team A */}
         <div className={`p-3 flex items-center justify-between border-b border-border/50
           ${match.winnerId === teamA?.id ? 'bg-primary/10' : ''}`}>
           <div className="flex items-center gap-2 overflow-hidden">
@@ -596,7 +615,6 @@ function MatchCard({ match, teams, onUpdate, isFinal = false }: { match: Match, 
           <span className="font-display font-bold text-lg w-6 text-center">{match.scoreA}</span>
         </div>
 
-        {/* Team B */}
         <div className={`p-3 flex items-center justify-between
           ${match.winnerId === teamB?.id ? 'bg-primary/10' : ''}`}>
           <div className="flex items-center gap-2 overflow-hidden">
@@ -608,7 +626,6 @@ function MatchCard({ match, teams, onUpdate, isFinal = false }: { match: Match, 
           <span className="font-display font-bold text-lg w-6 text-center">{match.scoreB}</span>
         </div>
 
-        {/* Overlay Button */}
         {(teamA || teamB) && (
           <div className="absolute inset-0 bg-background/80 backdrop-blur-sm opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
             <Dialog open={isOpen} onOpenChange={setIsOpen}>
@@ -625,7 +642,6 @@ function MatchCard({ match, teams, onUpdate, isFinal = false }: { match: Match, 
                 </DialogHeader>
 
                 <div className="py-6 space-y-8">
-                  {/* Score Input */}
                   <div className="flex justify-center items-center gap-8">
                     <div className="space-y-2 text-center">
                       <Label className="text-lg font-bold" style={{ color: teamA?.color }}>{teamA?.name || 'Команда А'}</Label>
@@ -648,7 +664,6 @@ function MatchCard({ match, teams, onUpdate, isFinal = false }: { match: Match, 
                     </div>
                   </div>
 
-                  {/* Player Stats Table */}
                   <div className="space-y-4">
                     <h3 className="font-bold text-sm uppercase text-muted-foreground tracking-wider">Статистика игроков</h3>
                     <div className="border border-border rounded-lg overflow-hidden bg-background/50">
@@ -662,7 +677,6 @@ function MatchCard({ match, teams, onUpdate, isFinal = false }: { match: Match, 
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {/* Team A Players */}
                           {teamA?.players.map(player => {
                             const stats = localStats[player.id] || { kills: 0, deaths: 0 };
                             const kd = stats.deaths === 0 ? stats.kills : (stats.kills / stats.deaths).toFixed(2);
@@ -685,7 +699,6 @@ function MatchCard({ match, teams, onUpdate, isFinal = false }: { match: Match, 
                             );
                           })}
                           
-                          {/* Team B Players */}
                           {teamB?.players.map(player => {
                             const stats = localStats[player.id] || { kills: 0, deaths: 0 };
                             const kd = stats.deaths === 0 ? stats.kills : (stats.kills / stats.deaths).toFixed(2);
