@@ -97,3 +97,525 @@
 ::-webkit-scrollbar-thumb:hover {
   background: hsl(var(--secondary));
 }
+
+/* ================ АНИМАЦИИ ДЛЯ ТУРНИРНОЙ СЕТКИ ================ */
+
+/* Линии сетки */
+.bracket-line {
+  stroke: hsl(var(--primary) / 0.3);
+  stroke-width: 2;
+  stroke-dasharray: 5;
+  animation: drawLine 1s ease-out forwards;
+}
+
+/* Точки соединения */
+.bracket-dot {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid hsl(var(--primary) / 0.3);
+  background-color: hsl(var(--background));
+  transition: all 0.3s ease;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.bracket-dot:hover {
+  transform: scale(1.2);
+  border-color: hsl(var(--primary));
+  background-color: hsl(var(--primary) / 0.1);
+}
+
+/* Анимация появления карточек матчей */
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translateX(-20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.match-card {
+  animation: slideIn 0.5s ease-out forwards;
+}
+
+.match-card:nth-child(1) { animation-delay: 0.1s; }
+.match-card:nth-child(2) { animation-delay: 0.2s; }
+.match-card:nth-child(3) { animation-delay: 0.3s; }
+.match-card:nth-child(4) { animation-delay: 0.4s; }
+.match-card:nth-child(5) { animation-delay: 0.5s; }
+.match-card:nth-child(6) { animation-delay: 0.6s; }
+.match-card:nth-child(7) { animation-delay: 0.7s; }
+
+/* Анимация для таймера */
+@keyframes pulse {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.05);
+  }
+}
+
+.timer-pulse {
+  animation: pulse 1s infinite;
+}
+
+/* Анимация для кнопок при наведении */
+@keyframes glow {
+  from {
+    box-shadow: 0 0 5px hsl(var(--primary) / 0.2);
+  }
+  to {
+    box-shadow: 0 0 20px hsl(var(--primary) / 0.5);
+  }
+}
+
+.button-glow:hover {
+  animation: glow 1s infinite alternate;
+}
+
+/* Анимация для победителя */
+@keyframes winnerGlow {
+  0% {
+    box-shadow: 0 0 5px hsl(var(--primary) / 0.3);
+  }
+  50% {
+    box-shadow: 0 0 25px hsl(var(--primary) / 0.7);
+  }
+  100% {
+    box-shadow: 0 0 5px hsl(var(--primary) / 0.3);
+  }
+}
+
+.winner-card {
+  animation: winnerGlow 2s infinite;
+}
+
+/* Анимация для иконок */
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.icon-spin:hover {
+  animation: spin 1s linear;
+}
+
+/* Анимация для всплывающих окон */
+@keyframes fadeInScale {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.dialog-content {
+  animation: fadeInScale 0.3s ease-out;
+}
+
+/* Анимация для уведомлений */
+@keyframes slideInRight {
+  from {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.toast-notification {
+  animation: slideInRight 0.3s ease-out;
+}
+
+/* Анимация для карт при пик/бане */
+@keyframes cardFlip {
+  0% {
+    transform: rotateY(0deg);
+  }
+  50% {
+    transform: rotateY(180deg) scale(1.1);
+  }
+  100% {
+    transform: rotateY(360deg);
+  }
+}
+
+.map-card-picked {
+  animation: cardFlip 0.6s ease-out;
+}
+
+/* Анимация для счетчика */
+@keyframes countdown {
+  0% {
+    color: hsl(var(--primary));
+    transform: scale(1);
+  }
+  50% {
+    color: #ff0000;
+    transform: scale(1.2);
+  }
+  100% {
+    color: hsl(var(--primary));
+    transform: scale(1);
+  }
+}
+
+.countdown-critical {
+  animation: countdown 1s infinite;
+}
+
+/* Анимация для перехода между вкладками */
+@keyframes tabFade {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tab-content {
+  animation: tabFade 0.3s ease-out;
+}
+
+/* Анимация для загрузки */
+@keyframes loadingPulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+.loading-pulse {
+  animation: loadingPulse 1.5s infinite;
+}
+
+/* Анимация для победы (конфетти) */
+@keyframes confetti {
+  0% {
+    transform: translateY(0) rotate(0deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-100px) rotate(720deg);
+    opacity: 0;
+  }
+}
+
+.confetti {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  background-color: hsl(var(--primary));
+  animation: confetti 2s ease-out forwards;
+}
+
+/* Анимация для кнопки "Готов" */
+@keyframes readyPulse {
+  0% {
+    box-shadow: 0 0 0 0 hsl(var(--primary) / 0.7);
+  }
+  70% {
+    box-shadow: 0 0 0 10px hsl(var(--primary) / 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 hsl(var(--primary) / 0);
+  }
+}
+
+.ready-button {
+  animation: readyPulse 2s infinite;
+}
+
+/* Анимация для статуса игроков */
+@keyframes playerReady {
+  0% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.1);
+    background-color: #22c55e;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.player-ready-badge {
+  animation: playerReady 0.5s ease-out;
+}
+
+/* Анимация для рисования линий */
+@keyframes drawLine {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Анимация для новых команд */
+@keyframes teamAppear {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.team-appear {
+  animation: teamAppear 0.3s ease-out;
+}
+
+/* Анимация для удаления */
+@keyframes teamDelete {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.5;
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0);
+  }
+}
+
+.team-delete {
+  animation: teamDelete 0.3s ease-out forwards;
+}
+
+/* Анимация для перехода хода */
+@keyframes turnChange {
+  0% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.1);
+    color: hsl(var(--primary));
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.turn-change {
+  animation: turnChange 0.5s ease-out;
+}
+
+/* Анимация для бан/пик карт */
+@keyframes mapBan {
+  0% {
+    filter: grayscale(0);
+  }
+  100% {
+    filter: grayscale(1);
+  }
+}
+
+.map-banned {
+  animation: mapBan 0.3s ease-out forwards;
+}
+
+@keyframes mapPick {
+  0% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.1);
+    border-color: #22c55e;
+  }
+  100% {
+    transform: scale(1.05);
+  }
+}
+
+.map-picked {
+  animation: mapPick 0.4s ease-out forwards;
+}
+
+/* Анимация для счетчика матча */
+@keyframes scoreUpdate {
+  0% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.3);
+    color: #22c55e;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.score-update {
+  animation: scoreUpdate 0.3s ease-out;
+}
+
+/* Анимация для финала */
+@keyframes finalGlow {
+  0% {
+    box-shadow: 0 0 10px #eab308;
+  }
+  50% {
+    box-shadow: 0 0 30px #eab308, 0 0 60px #eab308;
+  }
+  100% {
+    box-shadow: 0 0 10px #eab308;
+  }
+}
+
+.final-match {
+  animation: finalGlow 2s infinite;
+}
+
+/* Анимация для поднятия команды-победителя */
+@keyframes winnerRaise {
+  0% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-10px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+.winner-team {
+  animation: winnerRaise 1s ease-out;
+}
+
+/* Анимация для дыма (esports style) */
+@keyframes smoke {
+  0% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  50% {
+    opacity: 0.5;
+    transform: scale(1.2);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2);
+  }
+}
+
+.smoke-effect {
+  position: absolute;
+  width: 100px;
+  height: 100px;
+  background: radial-gradient(circle, rgba(234,88,12,0.2) 0%, transparent 70%);
+  animation: smoke 3s ease-out infinite;
+  pointer-events: none;
+}
+
+/* Анимация для переливающегося текста */
+@keyframes textShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.shimmer-text {
+  background: linear-gradient(90deg, 
+    hsl(var(--primary)) 0%, 
+    #fff 50%, 
+    hsl(var(--primary)) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: textShimmer 3s infinite;
+}
+
+/* Анимация для неонового свечения */
+@keyframes neonPulse {
+  0% {
+    text-shadow: 0 0 5px hsl(var(--primary)), 0 0 10px hsl(var(--primary));
+  }
+  50% {
+    text-shadow: 0 0 20px hsl(var(--primary)), 0 0 40px hsl(var(--primary));
+  }
+  100% {
+    text-shadow: 0 0 5px hsl(var(--primary)), 0 0 10px hsl(var(--primary));
+  }
+}
+
+.neon-text {
+  animation: neonPulse 2s infinite;
+}
+
+/* Анимация для вращающегося логотипа */
+@keyframes logoSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.logo-spin {
+  animation: logoSpin 10s linear infinite;
+}
+
+/* Анимация для парящих элементов */
+@keyframes float {
+  0% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-10px);
+  }
+  100% {
+    transform: translateY(0px);
+  }
+}
+
+.float-element {
+  animation: float 3s ease-in-out infinite;
+}
+
+/* Медиа-запросы для мобильных устройств */
+@media (max-width: 768px) {
+  .match-card {
+    animation: none;
+  }
+  
+  .bracket-line {
+    display: none;
+  }
+  
+  .bracket-dot {
+    display: none;
+  }
+}

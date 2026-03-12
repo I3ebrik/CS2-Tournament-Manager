@@ -1,20 +1,26 @@
-import { useState, useEffect } from "react";
-import { Button } from "@/components/ui/button";
+import { useState } from "react";
 import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Badge } from "@/components/ui/badge";
-import { Search, ChevronRight, Trophy, Zap, Target } from "lucide-react";
-import { useLocation } from "wouter";
+import { Search, Crosshair, Trophy, Users, ChevronRight } from "lucide-react";
 
 type Player = { id: string; name: string };
 type Team = { id: string; name: string; color: string; players: Player[] };
-type Match = { 
+type PlayerStats = { kills: number; deaths: number };
+type MatchStats = Record<string, PlayerStats>;
+
+type Match = {
   id: string;
-  stats: Record<string, { kills: number; deaths: number }>;
+  round: number;
+  matchIndex: number;
   teamAId: string | null;
   teamBId: string | null;
+  scoreA: number;
+  scoreB: number;
+  stats: MatchStats;
   winnerId: string | null;
+  nextMatchId: string | null;
 };
 
 type PlayerProfile = {
@@ -30,35 +36,38 @@ type PlayerProfile = {
   achievements: string[];
 };
 
-export default function Players({ 
-  teams, 
-  matches,
-  onPlayerClick 
-}: { 
+interface PlayersProps {
   teams: Team[];
   matches: Match[];
   onPlayerClick: (profile: PlayerProfile) => void;
-}) {
-  const [searchQuery, setSearchQuery] = useState("");
+}
+
+export default function Players({ teams, matches, onPlayerClick }: PlayersProps) {
+  const [searchTerm, setSearchTerm] = useState("");
   const [sortBy, setSortBy] = useState<"kd" | "kills" | "matches">("kd");
-  const [allProfiles, setAllProfiles] = useState<PlayerProfile[]>([]);
 
-  // Generate player profiles
-  useEffect(() => {
-    const profiles = generatePlayerProfiles();
-    setAllProfiles(profiles);
-  }, [teams, matches]);
-
-  const generatePlayerProfiles = (): PlayerProfile[] => {
-    const statsMap = new Map<string, { playerId: string; playerName: string; teamId: string; kills: number; deaths: number; matches: number }>();
+  // Собираем статистику всех игроков
+  const getPlayerStats = (): PlayerProfile[] => {
+    const statsMap = new Map<string, { 
+      playerId: string; 
+      playerName: string; 
+      teamId: string; 
+      teamName: string; 
+      teamColor: string;
+      kills: number; 
+      deaths: number; 
+      matches: number 
+    }>();
     
-    // Initialize all players
+    // Инициализируем всех игроков
     teams.forEach(team => {
       team.players.forEach(player => {
         statsMap.set(player.id, {
           playerId: player.id,
           playerName: player.name,
           teamId: team.id,
+          teamName: team.name,
+          teamColor: team.color,
           kills: 0,
           deaths: 0,
           matches: 0
@@ -66,7 +75,7 @@ export default function Players({
       });
     });
 
-    // Aggregate match stats
+    // Собираем статистику из матчей
     matches.forEach(match => {
       Object.entries(match.stats).forEach(([playerId, stats]) => {
         const existing = statsMap.get(playerId);
@@ -78,158 +87,157 @@ export default function Players({
       });
     });
 
-    // Convert to profiles
+    // Преобразуем в массив и вычисляем K/D
     const result: PlayerProfile[] = Array.from(statsMap.values())
-      .map(stat => {
-        const team = teams.find(t => t.id === stat.teamId);
-        const achievements: string[] = [];
-        
-        // Award achievements
-        if (stat.matches >= 5) achievements.push("Участник");
-        if (stat.kills > 50) achievements.push("Снайпер");
-        if (stat.matches >= 10) achievements.push("Ветеран");
-        if (stat.deaths > 0 && stat.kills / stat.deaths > 3) achievements.push("Лучший");
-
-        return {
-          playerId: stat.playerId,
-          playerName: stat.playerName,
-          teamId: stat.teamId,
-          teamName: team?.name || "Unknown",
-          teamColor: team?.color || "#999999",
-          totalKills: stat.kills,
-          totalDeaths: stat.deaths,
-          kd: stat.deaths === 0 ? stat.kills : parseFloat((stat.kills / stat.deaths).toFixed(2)),
-          matchesPlayed: stat.matches,
-          achievements
-        };
-      })
-      .filter(p => p.matchesPlayed > 0);
+      .map(stat => ({
+        playerId: stat.playerId,
+        playerName: stat.playerName,
+        teamId: stat.teamId,
+        teamName: stat.teamName,
+        teamColor: stat.teamColor,
+        totalKills: stat.kills,
+        totalDeaths: stat.deaths,
+        kd: stat.deaths === 0 ? stat.kills : parseFloat((stat.kills / stat.deaths).toFixed(2)),
+        matchesPlayed: stat.matches,
+        achievements: getAchievements(stat)
+      }));
 
     return result;
   };
 
-  // Filter and sort
-  const filtered = allProfiles
-    .filter(p => p.playerName.toLowerCase().includes(searchQuery.toLowerCase()))
-    .sort((a, b) => {
-      switch (sortBy) {
-        case "kd": return b.kd - a.kd;
-        case "kills": return b.totalKills - a.totalKills;
-        case "matches": return b.matchesPlayed - a.matchesPlayed;
-        default: return 0;
-      }
-    });
+  const getAchievements = (stat: any): string[] => {
+    const achievements: string[] = [];
+    if (stat.matches >= 1) achievements.push("Участник");
+    if (stat.kills > 10) achievements.push("Снайпер");
+    if (stat.matches >= 3) achievements.push("Ветеран");
+    if (stat.deaths > 0 && stat.kills / stat.deaths > 2) achievements.push("Профи");
+    return achievements;
+  };
+
+  const allPlayers = getPlayerStats();
+  
+  // Фильтрация по поиску
+  const filteredPlayers = allPlayers.filter(player => 
+    player.playerName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    player.teamName.toLowerCase().includes(searchTerm.toLowerCase())
+  );
+
+  // Сортировка
+  const sortedPlayers = [...filteredPlayers].sort((a, b) => {
+    if (sortBy === "kd") return b.kd - a.kd;
+    if (sortBy === "kills") return b.totalKills - a.totalKills;
+    return b.matchesPlayed - a.matchesPlayed;
+  });
+
+  if (teams.length === 0) {
+    return (
+      <Card className="border-border bg-card/50 backdrop-blur">
+        <CardContent className="pt-8">
+          <div className="text-center py-12 text-muted-foreground">
+            <Users className="w-12 h-12 mx-auto mb-4 opacity-50" />
+            <p>Сначала создайте команды и добавьте игроков</p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <div className="space-y-6">
-      {/* Search and Filter */}
-      <div className="flex flex-col md:flex-row gap-4">
-        <div className="flex-1 relative">
-          <Search className="absolute left-3 top-3 w-4 h-4 text-muted-foreground" />
-          <Input
-            placeholder="Поиск игроков..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="pl-10 bg-card/50"
-          />
-        </div>
-        <Select value={sortBy} onValueChange={(v) => setSortBy(v as any)}>
-          <SelectTrigger className="w-full md:w-48 bg-card/50">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="kd">Сортировка по K/D</SelectItem>
-            <SelectItem value="kills">Сортировка по Килам</SelectItem>
-            <SelectItem value="matches">Сортировка по Матчам</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-
-      {/* Players Grid */}
-      {filtered.length === 0 ? (
-        <Card className="border-border bg-card/50">
-          <CardContent className="py-12 text-center text-muted-foreground">
-            {allProfiles.length === 0 
-              ? "Нет игроков с сыгранными матчами"
-              : "Игроки не найдены"}
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filtered.map(profile => (
-            <PlayerCard 
-              key={profile.playerId} 
-              profile={profile}
-              onClick={() => onPlayerClick(profile)}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function PlayerCard({ 
-  profile, 
-  onClick 
-}: { 
-  profile: PlayerProfile;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className="text-left group"
-    >
-      <Card className="border-border bg-card/50 backdrop-blur hover:border-primary/50 hover:shadow-lg hover:shadow-primary/10 transition-all h-full">
+      {/* Поиск и сортировка */}
+      <Card className="border-border bg-card/50 backdrop-blur">
         <CardContent className="pt-6">
-          {/* Avatar Placeholder */}
-          <div className="w-full aspect-square bg-gradient-to-br from-primary/20 to-primary/5 rounded-lg mb-4 flex items-center justify-center text-3xl font-display font-bold">
-            {profile.playerName[0]?.toUpperCase()}
+          <div className="flex flex-col md:flex-row gap-4">
+            <div className="flex-1 relative">
+              <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+              <Input
+                placeholder="Поиск по нику или команде..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="pl-9"
+              />
+            </div>
+            <Select value={sortBy} onValueChange={(value: any) => setSortBy(value)}>
+              <SelectTrigger className="w-full md:w-48">
+                <SelectValue placeholder="Сортировка" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="kd">По K/D</SelectItem>
+                <SelectItem value="kills">По убийствам</SelectItem>
+                <SelectItem value="matches">По матчам</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
-
-          {/* Player Name */}
-          <h3 className="text-xl font-bold mb-1 truncate">{profile.playerName}</h3>
-          
-          {/* Team */}
-          <div className="flex items-center gap-2 mb-4">
-            <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: profile.teamColor }}></div>
-            <p className="text-sm text-muted-foreground truncate">{profile.teamName}</p>
-          </div>
-
-          {/* Main Stats */}
-          <div className="grid grid-cols-3 gap-2 mb-4 p-3 bg-background/50 rounded-lg">
-            <div className="text-center">
-              <div className="text-lg font-display font-bold text-primary">{profile.kd}</div>
-              <div className="text-xs text-muted-foreground">K/D</div>
-            </div>
-            <div className="text-center">
-              <div className="text-lg font-display font-bold">{profile.totalKills}</div>
-              <div className="text-xs text-muted-foreground">Киллы</div>
-            </div>
-            <div className="text-center">
-              <div className="text-lg font-display font-bold">{profile.matchesPlayed}</div>
-              <div className="text-xs text-muted-foreground">Матчи</div>
-            </div>
-          </div>
-
-          {/* Achievements */}
-          {profile.achievements.length > 0 && (
-            <div className="flex flex-wrap gap-1 mb-4">
-              {profile.achievements.slice(0, 2).map(ach => (
-                <Badge key={ach} variant="secondary" className="text-xs">
-                  {ach}
-                </Badge>
-              ))}
-            </div>
-          )}
-
-          {/* View Button */}
-          <Button size="sm" variant="secondary" className="w-full group-hover:bg-primary group-hover:text-primary-foreground">
-            <ChevronRight className="w-4 h-4" />
-          </Button>
         </CardContent>
       </Card>
-    </button>
+
+      {/* Список игроков */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {sortedPlayers.length === 0 ? (
+          <Card className="col-span-full border-border bg-card/50">
+            <CardContent className="py-8 text-center text-muted-foreground">
+              Игроки не найдены
+            </CardContent>
+          </Card>
+        ) : (
+          sortedPlayers.map((player) => (
+            <Card 
+              key={player.playerId} 
+              className="border-border bg-card/50 backdrop-blur hover:border-primary/30 transition-all cursor-pointer group"
+              onClick={() => onPlayerClick(player)}
+            >
+              <CardContent className="p-4">
+                <div className="flex items-start justify-between">
+                  <div className="flex items-center gap-3">
+                    <div 
+                      className="w-10 h-10 rounded-full flex items-center justify-center text-white font-bold text-lg"
+                      style={{ backgroundColor: player.teamColor }}
+                    >
+                      {player.playerName.charAt(0).toUpperCase()}
+                    </div>
+                    <div>
+                      <h3 className="font-bold text-lg">{player.playerName}</h3>
+                      <p className="text-sm text-muted-foreground flex items-center gap-1">
+                        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: player.teamColor }}></span>
+                        {player.teamName}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-5 h-5 text-muted-foreground group-hover:text-primary transition-colors" />
+                </div>
+
+                <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+                  <div className="p-2 rounded-lg bg-background/50">
+                    <div className="text-xs text-muted-foreground">K/D</div>
+                    <div className="font-display font-bold text-primary">{player.kd}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-background/50">
+                    <div className="text-xs text-muted-foreground">Убийства</div>
+                    <div className="font-display font-bold">{player.totalKills}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-background/50">
+                    <div className="text-xs text-muted-foreground">Матчи</div>
+                    <div className="font-display font-bold">{player.matchesPlayed}</div>
+                  </div>
+                </div>
+
+                {player.achievements.length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-1">
+                    {player.achievements.map((ach, idx) => (
+                      <span 
+                        key={idx} 
+                        className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20"
+                      >
+                        {ach}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          ))
+        )}
+      </div>
+    </div>
   );
 }

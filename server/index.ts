@@ -2,6 +2,7 @@ import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
 import { createServer } from "http";
+import os from "os";
 
 const app = express();
 const httpServer = createServer(app);
@@ -59,6 +60,24 @@ app.use((req, res, next) => {
   next();
 });
 
+// Функция для получения локального IP
+function getLocalIp(): string {
+  try {
+    const interfaces = os.networkInterfaces();
+    for (const name of Object.keys(interfaces)) {
+      for (const iface of interfaces[name] || []) {
+        // Ищем IPv4 адрес, не внутренний (не localhost)
+        if (iface.family === 'IPv4' && !iface.internal) {
+          return iface.address;
+        }
+      }
+    }
+  } catch (error) {
+    console.error("Не удалось определить локальный IP");
+  }
+  return '192.168.1.x'; // Если не нашли, показываем заглушку
+}
+
 (async () => {
   await registerRoutes(httpServer, app);
 
@@ -90,14 +109,11 @@ app.use((req, res, next) => {
   // this serves both the API and the client.
   // It is the only port that is not firewalled.
   const port = parseInt(process.env.PORT || "5000", 10);
-  httpServer.listen(
-    {
-      port,
-      host: "0.0.0.0",
-      reusePort: true,
-    },
-    () => {
-      log(`serving on port ${port}`);
-    },
-  );
+  
+  // ИСПРАВЛЕНО: слушаем на всех сетевых интерфейсах (0.0.0.0)
+  httpServer.listen(port, '0.0.0.0', () => {
+    log(`serving on port ${port} at http://localhost:${port}`);
+    console.log(`🌐 Доступно в локальной сети по адресу: http://${getLocalIp()}:${port}`);
+    console.log(`📱 QR-код должен работать для: http://${getLocalIp()}:${port}`);
+  });
 })();
