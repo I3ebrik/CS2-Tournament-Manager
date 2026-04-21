@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, memo } from "react";
+﻿import React, { useState, useEffect, useMemo, useCallback, memo } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,7 +14,12 @@ import PickBan, { PickBanState } from "./PickBan";
 import Players from "./Players";
 import PlayerProfile from "./PlayerProfile";
 import { useAuth } from "@/components/Auth";
-import { useApi } from "@/hooks/useApi";
+import {
+  type CyberShokeLinkedSyncResult,
+  type CyberShokeStatus,
+  type TournamentMeta,
+  useApi,
+} from "@/hooks/useApi";
 
 // Types
 type Player = { id: string; name: string; isCaptain?: boolean };
@@ -40,6 +45,11 @@ type Match = {
   id: string;
   round: number;
   matchIndex: number;
+  stage?: "swiss" | "playoff";
+  swissRound?: number;
+  tableNo?: number;
+  isBye?: boolean;
+  byeTeamId?: string | null;
   teamAId: string | null;
   teamBId: string | null;
   scoreA: number;      // итоговый счёт (0:2, 1:2, 2:1, 2:0)
@@ -49,6 +59,28 @@ type Match = {
   nextMatchId: string | null;
   maps?: string[];     // выбранные карты из пик/бана [pick1, pick2, decider?]
   mapResults?: MapResult[]; // результаты по каждой карте
+  externalProvider?: "cybershoke";
+  externalLobbyId?: number | null;
+  externalAutoSync?: boolean;
+  externalLastSyncAt?: string;
+};
+
+type SwissStanding = {
+  teamId: string;
+  teamName: string;
+  teamColor: string;
+  wins: number;
+  losses: number;
+  mapWins: number;
+  mapLosses: number;
+  mapDiff: number;
+  buchholz: number;
+  opponents: string[];
+  hadBye: boolean;
+};
+
+type SwissTeamRuntime = SwissStanding & {
+  score: string;
 };
 
 type PlayerProfile = {
@@ -65,32 +97,366 @@ type PlayerProfile = {
   isCaptain?: boolean;
 };
 
+type ArenaPresetId = "neon" | "classic" | "red";
+type UiSkinId = "premium" | "current";
+type TabsUiVariantId = "blade" | "capsule";
+type BracketUiVariantId = "clean" | "neon" | "broadcast";
+
 // Функция для генерации ID (замена crypto.randomUUID)
 const generateId = (): string => {
   return Date.now().toString(36) + Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2);
 };
 
 const INITIAL_BRACKET: Match[] = [
-  { id: "m1", round: 1, matchIndex: 0, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m5" },
-  { id: "m2", round: 1, matchIndex: 1, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m5" },
-  { id: "m3", round: 1, matchIndex: 2, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m6" },
-  { id: "m4", round: 1, matchIndex: 3, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m6" },
-  { id: "m5", round: 2, matchIndex: 0, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m7" },
-  { id: "m6", round: 2, matchIndex: 1, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m7" },
-  { id: "m7", round: 3, matchIndex: 0, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: null },
+  { id: "m1", round: 1, stage: "playoff", matchIndex: 0, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m5" },
+  { id: "m2", round: 1, stage: "playoff", matchIndex: 1, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m5" },
+  { id: "m3", round: 1, stage: "playoff", matchIndex: 2, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m6" },
+  { id: "m4", round: 1, stage: "playoff", matchIndex: 3, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m6" },
+  { id: "m5", round: 2, stage: "playoff", matchIndex: 0, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m7" },
+  { id: "m6", round: 2, stage: "playoff", matchIndex: 1, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: "m7" },
+  { id: "m7", round: 3, stage: "playoff", matchIndex: 0, teamAId: null, teamBId: null, scoreA: 0, scoreB: 0, stats: {}, winnerId: null, nextMatchId: null },
 ];
+
+const DEFAULT_TOURNAMENT_META: TournamentMeta = {
+  format: "swiss",
+  phase: "registration",
+  swissRoundsTotal: 5,
+  currentSwissRound: 0,
+  playoffSize: 8,
+  allowRematch: false,
+};
+
+const formatRoundLabel = (match: Match) => {
+  const roundNo = match.swissRound ?? match.round;
+  if (match.stage === "swiss") return `Раунд ${roundNo}`;
+  if (roundNo === 1) return "Четвертьфинал";
+  if (roundNo === 2) return "Полуфинал";
+  if (roundNo === 3) return "Финал";
+  return `Раунд ${roundNo}`;
+};
+
+function buildSwissStandings(teams: Team[], matches: Match[]): SwissStanding[] {
+  const stats = new Map<string, SwissTeamRuntime>();
+
+  teams.forEach((team) => {
+    stats.set(team.id, {
+      teamId: team.id,
+      teamName: team.name,
+      teamColor: team.color,
+      wins: 0,
+      losses: 0,
+      mapWins: 0,
+      mapLosses: 0,
+      mapDiff: 0,
+      buchholz: 0,
+      opponents: [],
+      hadBye: false,
+      score: "0-0",
+    });
+  });
+
+  const swissMatches = matches.filter((match) => match.stage === "swiss");
+
+  swissMatches.forEach((match) => {
+    if (match.isBye && match.byeTeamId) {
+      const byeTeam = stats.get(match.byeTeamId);
+      if (byeTeam) {
+        byeTeam.wins += 1;
+        byeTeam.mapWins += 2;
+        byeTeam.hadBye = true;
+      }
+      return;
+    }
+
+    if (!match.teamAId || !match.teamBId) return;
+    const teamA = stats.get(match.teamAId);
+    const teamB = stats.get(match.teamBId);
+    if (!teamA || !teamB) return;
+
+    if (!teamA.opponents.includes(teamB.teamId)) teamA.opponents.push(teamB.teamId);
+    if (!teamB.opponents.includes(teamA.teamId)) teamB.opponents.push(teamA.teamId);
+
+    teamA.mapWins += match.scoreA || 0;
+    teamA.mapLosses += match.scoreB || 0;
+    teamB.mapWins += match.scoreB || 0;
+    teamB.mapLosses += match.scoreA || 0;
+
+    if (match.winnerId === teamA.teamId) {
+      teamA.wins += 1;
+      teamB.losses += 1;
+    } else if (match.winnerId === teamB.teamId) {
+      teamB.wins += 1;
+      teamA.losses += 1;
+    }
+  });
+
+  stats.forEach((team) => {
+    team.mapDiff = team.mapWins - team.mapLosses;
+    team.score = `${team.wins}-${team.losses}`;
+  });
+
+  stats.forEach((team) => {
+    team.buchholz = team.opponents.reduce((sum, opponentId) => {
+      const opponent = stats.get(opponentId);
+      return sum + (opponent?.wins ?? 0);
+    }, 0);
+  });
+
+  return Array.from(stats.values())
+    .sort((a, b) => {
+      if (b.wins !== a.wins) return b.wins - a.wins;
+      if (b.buchholz !== a.buchholz) return b.buchholz - a.buchholz;
+      if (b.mapDiff !== a.mapDiff) return b.mapDiff - a.mapDiff;
+      if (b.mapWins !== a.mapWins) return b.mapWins - a.mapWins;
+      return a.teamName.localeCompare(b.teamName, "ru");
+    })
+    .map(({ score: _score, ...team }) => team);
+}
+
+function swissPairingsFromStandings(
+  standings: SwissStanding[],
+  matches: Match[],
+  swissRound: number,
+  allowRematch: boolean,
+): Match[] {
+  const previousPairs = new Set(
+    matches
+      .filter((match) => match.stage === "swiss" && match.teamAId && match.teamBId)
+      .map((match) => [match.teamAId, match.teamBId].sort().join("::")),
+  );
+
+  const pool = standings.map((team) => ({ ...team, score: `${team.wins}-${team.losses}` }));
+  pool.sort((a, b) => {
+    if (b.wins !== a.wins) return b.wins - a.wins;
+    if (b.buchholz !== a.buchholz) return b.buchholz - a.buchholz;
+    if (b.mapDiff !== a.mapDiff) return b.mapDiff - a.mapDiff;
+    return a.teamName.localeCompare(b.teamName, "ru");
+  });
+
+  const nextRoundMatches: Match[] = [];
+  let tableNo = 1;
+
+  const pullByeCandidateIndex = () => {
+    for (let idx = pool.length - 1; idx >= 0; idx -= 1) {
+      if (!pool[idx].hadBye) return idx;
+    }
+    return pool.length - 1;
+  };
+
+  if (pool.length % 2 === 1 && pool.length > 0) {
+    const byeIdx = pullByeCandidateIndex();
+    const byeTeam = pool.splice(byeIdx, 1)[0];
+    nextRoundMatches.push({
+      id: `swiss-r${swissRound}-m${tableNo}`,
+      round: swissRound,
+      matchIndex: tableNo - 1,
+      stage: "swiss",
+      swissRound,
+      tableNo,
+      isBye: true,
+      byeTeamId: byeTeam.teamId,
+      teamAId: byeTeam.teamId,
+      teamBId: null,
+      scoreA: 1,
+      scoreB: 0,
+      stats: {},
+      winnerId: byeTeam.teamId,
+      nextMatchId: null,
+    });
+    tableNo += 1;
+  }
+
+  while (pool.length > 0) {
+    const seed = pool.shift();
+    if (!seed) break;
+
+    let opponentIndex = -1;
+
+    for (let idx = 0; idx < pool.length; idx += 1) {
+      const candidate = pool[idx];
+      const sameScore = candidate.score === seed.score;
+      if (!sameScore) continue;
+
+      const pairKey = [seed.teamId, candidate.teamId].sort().join("::");
+      const alreadyPlayed = previousPairs.has(pairKey);
+      if (!alreadyPlayed || allowRematch) {
+        opponentIndex = idx;
+        break;
+      }
+    }
+
+    if (opponentIndex === -1) {
+      for (let idx = 0; idx < pool.length; idx += 1) {
+        const candidate = pool[idx];
+        const pairKey = [seed.teamId, candidate.teamId].sort().join("::");
+        const alreadyPlayed = previousPairs.has(pairKey);
+        if (!alreadyPlayed || allowRematch) {
+          opponentIndex = idx;
+          break;
+        }
+      }
+    }
+
+    if (opponentIndex === -1) opponentIndex = 0;
+    const opponent = pool.splice(opponentIndex, 1)[0];
+
+    nextRoundMatches.push({
+      id: `swiss-r${swissRound}-m${tableNo}`,
+      round: swissRound,
+      matchIndex: tableNo - 1,
+      stage: "swiss",
+      swissRound,
+      tableNo,
+      isBye: false,
+      byeTeamId: null,
+      teamAId: seed.teamId,
+      teamBId: opponent.teamId,
+      scoreA: 0,
+      scoreB: 0,
+      stats: {},
+      winnerId: null,
+      nextMatchId: null,
+    });
+    tableNo += 1;
+  }
+
+  return nextRoundMatches;
+}
+
+function buildTop4PlayoffBracket(standings: SwissStanding[]): Match[] {
+  const qualified = standings.slice(0, 4);
+  if (qualified.length < 4) return [];
+
+  const [seed1, seed2, seed3, seed4] = qualified;
+
+  return [
+    {
+      id: "playoff-sf-1",
+      round: 2,
+      matchIndex: 0,
+      stage: "playoff",
+      teamAId: seed1.teamId,
+      teamBId: seed4.teamId,
+      scoreA: 0,
+      scoreB: 0,
+      stats: {},
+      winnerId: null,
+      nextMatchId: "playoff-final",
+    },
+    {
+      id: "playoff-sf-2",
+      round: 2,
+      matchIndex: 1,
+      stage: "playoff",
+      teamAId: seed2.teamId,
+      teamBId: seed3.teamId,
+      scoreA: 0,
+      scoreB: 0,
+      stats: {},
+      winnerId: null,
+      nextMatchId: "playoff-final",
+    },
+    {
+      id: "playoff-final",
+      round: 3,
+      matchIndex: 0,
+      stage: "playoff",
+      teamAId: null,
+      teamBId: null,
+      scoreA: 0,
+      scoreB: 0,
+      stats: {},
+      winnerId: null,
+      nextMatchId: null,
+    },
+  ];
+}
+
+const ARENA_PRESET_STORAGE_KEY = "cs2-arena-preset";
+const UI_SKIN_STORAGE_KEY = "cs2-ui-skin";
+const TABS_UI_STORAGE_KEY = "cs2-tabs-ui-variant";
+const BRACKET_UI_STORAGE_KEY = "cs2-bracket-ui-variant";
+const ARENA_PRESETS: Array<{ id: ArenaPresetId; label: string; swatch: string }> = [
+  { id: "neon", label: "Неон", swatch: "linear-gradient(120deg, #8b5cf6 0%, #22c55e 100%)" },
+  { id: "classic", label: "Классика", swatch: "linear-gradient(120deg, #38bdf8 0%, #64748b 100%)" },
+  { id: "red", label: "Красная арена", swatch: "linear-gradient(120deg, #ef4444 0%, #f97316 100%)" },
+];
+const UI_SKINS: Array<{ id: UiSkinId; label: string; tag: string }> = [
+  { id: "premium", label: "Premium", tag: "Gold" },
+  { id: "current", label: "Текущий", tag: "Legacy" },
+];
+const TABS_UI_VARIANTS: Array<{ id: TabsUiVariantId; label: string }> = [
+  { id: "blade", label: "Клинок" },
+  { id: "capsule", label: "Капсула" },
+];
+const BRACKET_UI_VARIANTS: Array<{ id: BracketUiVariantId; label: string }> = [
+  { id: "clean", label: "Чистый" },
+  { id: "neon", label: "Неон" },
+  { id: "broadcast", label: "Трансляция" },
+];
+
+const isArenaPresetId = (value: string): value is ArenaPresetId =>
+  ARENA_PRESETS.some((preset) => preset.id === value);
+const isUiSkinId = (value: string): value is UiSkinId =>
+  UI_SKINS.some((skin) => skin.id === value);
+const isTabsUiVariantId = (value: string): value is TabsUiVariantId =>
+  TABS_UI_VARIANTS.some((variant) => variant.id === value);
+const isBracketUiVariantId = (value: string): value is BracketUiVariantId =>
+  BRACKET_UI_VARIANTS.some((variant) => variant.id === value);
+
+const getInitialArenaPreset = (): ArenaPresetId => {
+  if (typeof window === "undefined") return "neon";
+  const stored = window.localStorage.getItem(ARENA_PRESET_STORAGE_KEY);
+  return stored && isArenaPresetId(stored) ? stored : "neon";
+};
+const getInitialUiSkin = (): UiSkinId => {
+  if (typeof window === "undefined") return "current";
+  const stored = window.localStorage.getItem(UI_SKIN_STORAGE_KEY);
+  return stored && isUiSkinId(stored) ? stored : "current";
+};
+const getInitialTabsUiVariant = (): TabsUiVariantId => {
+  if (typeof window === "undefined") return "blade";
+  const stored = window.localStorage.getItem(TABS_UI_STORAGE_KEY);
+  return stored && isTabsUiVariantId(stored) ? stored : "blade";
+};
+const getInitialBracketUiVariant = (): BracketUiVariantId => {
+  if (typeof window === "undefined") return "clean";
+  const stored = window.localStorage.getItem(BRACKET_UI_STORAGE_KEY);
+  return stored && isBracketUiVariantId(stored) ? stored : "clean";
+};
 
 export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: boolean }) {
   const { toast } = useToast();
   const { user } = useAuth();
-  const { teams: _teams, matches: _matches, pickbanStates, isLoading, updateTeams: _updateTeams, updateMatches, clearAllData, refresh } = useApi();
+  const {
+    teams: _teams,
+    matches: _matches,
+    pickbanStates,
+    tournamentMeta,
+    backups,
+    auditLogs,
+    isLoading,
+    lastUpdate,
+    updateTeams: _updateTeams,
+    updateMatches,
+    updateTournamentMeta,
+    saveTournamentState,
+    createBackup,
+    restoreBackup,
+    clearAllData,
+    syncCyberShokeLinked,
+    getCyberShokeStatus,
+    linkMatchToCyberShokeLobby,
+    refresh,
+  } = useApi({
+    includeAdminData: isAdmin,
+    pollingIntervalMs: isAdmin ? 20_000 : 30_000,
+  });
   // Кастуем к локальному типу Team/Match (которые включают дополнительные поля)
   const teams = _teams as Team[];
   const matches = _matches as Match[];
   const updateTeams = _updateTeams as (teams: Team[]) => void;
   
-  console.log("🏠 Home рендер:", { isAdmin, isUser, user, teamsCount: teams.length, matchesCount: matches.length });
-
   // Черновики незавершённых матчей — хранятся между открытиями диалога
   // useRef: не вызывает ре-рендер Home при каждом нажатии клавиши
   const matchDraftsRef = React.useRef<Record<string, MapResult[]>>({});
@@ -110,6 +476,8 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
 
   const [isLoaded, setIsLoaded] = useState(false);
   const [activeTab, setActiveTab] = useState("tournament");
+  const [selectedSwissRound, setSelectedSwissRound] = useState<number | null>(null);
+  const [swissRoundDirection, setSwissRoundDirection] = useState<"next" | "prev" | "neutral">("neutral");
   const [selectedPlayerProfile, setSelectedPlayerProfile] = useState<PlayerProfile | null>(null);
   const [selectedPickBanTeamA, setSelectedPickBanTeamA] = useState<string>("");
   const [selectedPickBanTeamB, setSelectedPickBanTeamB] = useState<string>("");
@@ -127,12 +495,200 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
   const [editingTeamId, setEditingTeamId] = useState<string | null>(null);
   const [editingTeamName, setEditingTeamName] = useState("");
   const [editingTeamColor, setEditingTeamColor] = useState("");
+  const [arenaPreset, setArenaPreset] = useState<ArenaPresetId>(getInitialArenaPreset);
+  const [uiSkin, setUiSkin] = useState<UiSkinId>(getInitialUiSkin);
+  const [tabsUiVariant, setTabsUiVariant] = useState<TabsUiVariantId>(getInitialTabsUiVariant);
+  const [bracketUiVariant, setBracketUiVariant] = useState<BracketUiVariantId>(getInitialBracketUiVariant);
+  const [selectedCyberMatchId, setSelectedCyberMatchId] = useState("");
+  const [cyberLobbyIdInput, setCyberLobbyIdInput] = useState("");
+  const [cyberLobbyUrlInput, setCyberLobbyUrlInput] = useState("");
+  const [cyberAutoSyncEnabled, setCyberAutoSyncEnabled] = useState(true);
+  const [isCyberLinking, setIsCyberLinking] = useState(false);
+  const [isCyberSyncing, setIsCyberSyncing] = useState(false);
+  const [cyberSyncResult, setCyberSyncResult] = useState<CyberShokeLinkedSyncResult | null>(null);
+  const [cyberStatus, setCyberStatus] = useState<CyberShokeStatus | null>(null);
+  const applyUiSkin = useCallback((nextSkin: UiSkinId) => {
+    setUiSkin(nextSkin);
+    if (nextSkin === "premium") {
+      setTabsUiVariant("blade");
+      setBracketUiVariant("broadcast");
+      return;
+    }
+    setTabsUiVariant("blade");
+    setBracketUiVariant("clean");
+  }, []);
+
+  const formatDateTime = useCallback((value: string) => {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    return date.toLocaleString("ru-RU");
+  }, []);
+
+  const teamsById = useMemo(() => new Map(teams.map((team) => [team.id, team])), [teams]);
+  const cyberLinkableMatches = useMemo(
+    () =>
+      matches.filter(
+        (match) =>
+          Boolean(match.teamAId) &&
+          Boolean(match.teamBId) &&
+          !match.isBye &&
+          (match.stage === "swiss" || match.stage === "playoff"),
+      ),
+    [matches],
+  );
+  const selectedCyberMatch = useMemo(
+    () => cyberLinkableMatches.find((match) => match.id === selectedCyberMatchId) ?? null,
+    [cyberLinkableMatches, selectedCyberMatchId],
+  );
+  const formatMatchForSelect = useCallback(
+    (match: Match) => {
+      const teamA = match.teamAId ? teamsById.get(match.teamAId)?.name ?? "TBD" : "TBD";
+      const teamB = match.teamBId ? teamsById.get(match.teamBId)?.name ?? "TBD" : "TBD";
+      const roundLabel = formatRoundLabel(match);
+      return `${roundLabel}: ${teamA} vs ${teamB}`;
+    },
+    [teamsById],
+  );
+
+  const refreshCyberStatus = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const status = await getCyberShokeStatus();
+      setCyberStatus(status);
+    } catch (error) {
+      console.error("Failed to load CyberShoke status", error);
+    }
+  }, [getCyberShokeStatus, isAdmin]);
+
+  const extractCyberLobbyIdFromText = useCallback((value: string): number | null => {
+    const raw = value.trim();
+    if (!raw) return null;
+
+    const directNumber = Number(raw);
+    if (Number.isInteger(directNumber) && directNumber > 0) {
+      return directNumber;
+    }
+
+    const parsePositiveInt = (candidate: string | null | undefined): number | null => {
+      if (!candidate) return null;
+      const parsed = Number(candidate);
+      if (!Number.isInteger(parsed) || parsed <= 0) return null;
+      return parsed;
+    };
+
+    try {
+      const url = new URL(raw.startsWith("http://") || raw.startsWith("https://") ? raw : `https://${raw}`);
+      const queryKeys = ["lobbyId", "lobby_id", "id_lobby", "matchId", "match_id", "id"];
+
+      for (const key of queryKeys) {
+        const parsed = parsePositiveInt(url.searchParams.get(key));
+        if (parsed) return parsed;
+      }
+
+      const pathMatches = url.pathname.match(/\d{4,}/g);
+      if (pathMatches && pathMatches.length > 0) {
+        const last = parsePositiveInt(pathMatches[pathMatches.length - 1]);
+        if (last) return last;
+      }
+    } catch {
+      // ignore parse errors and continue with fallback regex
+    }
+
+    const fallbackMatch = raw.match(/(?:lobby(?:_|)id|id_lobby|match(?:es)?|lobby)[^\d]{0,6}(\d{4,})/i);
+    if (fallbackMatch?.[1]) {
+      const parsed = parsePositiveInt(fallbackMatch[1]);
+      if (parsed) return parsed;
+    }
+
+    const numericFragments = raw.match(/\d{4,}/g);
+    if (!numericFragments || numericFragments.length === 0) return null;
+
+    return parsePositiveInt(numericFragments[numericFragments.length - 1]);
+  }, []);
 
   useEffect(() => {
     if (!isLoading) {
       setIsLoaded(true);
     }
   }, [isLoading]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    if (selectedCyberMatchId) return;
+    if (cyberLinkableMatches.length === 0) return;
+    setSelectedCyberMatchId(cyberLinkableMatches[0].id);
+  }, [cyberLinkableMatches, isAdmin, selectedCyberMatchId]);
+
+  useEffect(() => {
+    if (!selectedCyberMatch) return;
+    setCyberLobbyIdInput(
+      typeof selectedCyberMatch.externalLobbyId === "number" && selectedCyberMatch.externalLobbyId > 0
+        ? String(selectedCyberMatch.externalLobbyId)
+        : "",
+    );
+    setCyberAutoSyncEnabled(selectedCyberMatch.externalAutoSync ?? true);
+  }, [selectedCyberMatch]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    void refreshCyberStatus();
+  }, [isAdmin, lastUpdate, refreshCyberStatus]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.dataset.arenaPreset = arenaPreset;
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(ARENA_PRESET_STORAGE_KEY, arenaPreset);
+    }
+  }, [arenaPreset]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.dataset.uiSkin = uiSkin;
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(UI_SKIN_STORAGE_KEY, uiSkin);
+    }
+  }, [uiSkin]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.dataset.tabsUi = tabsUiVariant;
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(TABS_UI_STORAGE_KEY, tabsUiVariant);
+    }
+  }, [tabsUiVariant]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.dataset.bracketUi = bracketUiVariant;
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(BRACKET_UI_STORAGE_KEY, bracketUiVariant);
+    }
+  }, [bracketUiVariant]);
+
+  useEffect(() => {
+    const rounds = Array.from(
+      new Set(
+        matches
+          .filter((match) => match.stage === "swiss")
+          .map((match) => match.swissRound ?? match.round),
+      ),
+    ).sort((a, b) => a - b);
+
+    if (rounds.length === 0) {
+      setSelectedSwissRound(null);
+      return;
+    }
+
+    const preferredRound = rounds.includes(tournamentMeta.currentSwissRound)
+      ? tournamentMeta.currentSwissRound
+      : rounds[rounds.length - 1];
+
+    setSelectedSwissRound((prev) => {
+      if (prev && rounds.includes(prev)) return prev;
+      return preferredRound;
+    });
+  }, [matches, tournamentMeta.currentSwissRound]);
 
   // Initialize pick/ban teams
   useEffect(() => {
@@ -586,7 +1142,7 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
     }
   };
 
-  const generateBracket = () => {
+  const generatePlayoffBracket = () => {
     if (!isAdmin) {
       toast({ title: "Доступ запрещен", description: "Только администратор может создавать сетку", variant: "destructive" });
       return;
@@ -607,8 +1163,171 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
       }
     }
     
-    updateMatches(newMatches);
+    const nextMeta: TournamentMeta = {
+      ...DEFAULT_TOURNAMENT_META,
+      ...tournamentMeta,
+      format: "single_elimination",
+      phase: "playoff",
+      currentSwissRound: 0,
+    };
+
+    void saveTournamentState(teams, newMatches, nextMeta);
     toast({ title: "Сетка сгенерирована", description: "Турнир готов к началу!" });
+  };
+
+  const initializeSwissBracket = () => {
+    if (!isAdmin) {
+      toast({ title: "Доступ запрещен", description: "Только администратор может создавать сетку", variant: "destructive" });
+      return;
+    }
+
+    if (teams.length < 2) {
+      toast({ title: "Ошибка", description: "Нужно минимум 2 команды", variant: "destructive" });
+      return;
+    }
+
+    const suggestedRounds = Math.max(3, Math.ceil(Math.log2(Math.max(teams.length, 2))) + 1);
+    const swissRoundsTotal = Math.max(3, Math.min(9, tournamentMeta.swissRoundsTotal || suggestedRounds));
+    const standings = buildSwissStandings(teams, []);
+    const firstRoundMatches = swissPairingsFromStandings(
+      standings,
+      [],
+      1,
+      tournamentMeta.allowRematch,
+    );
+
+    const nextMeta: TournamentMeta = {
+      ...DEFAULT_TOURNAMENT_META,
+      ...tournamentMeta,
+      format: "swiss",
+      phase: "swiss",
+      swissRoundsTotal,
+      currentSwissRound: 1,
+    };
+
+    void saveTournamentState(teams, firstRoundMatches, nextMeta);
+    toast({
+      title: "Швейцарка запущена",
+      description: `Сформирован раунд 1 (${firstRoundMatches.length} матчей)`,
+    });
+  };
+
+  const generateNextSwissRound = () => {
+    if (!isAdmin) {
+      toast({ title: "Доступ запрещен", description: "Только администратор может создавать раунды", variant: "destructive" });
+      return;
+    }
+
+    if (tournamentMeta.format !== "swiss") {
+      toast({ title: "Ошибка", description: "Сначала переключите формат на швейцарскую систему", variant: "destructive" });
+      return;
+    }
+
+    const currentRound = Math.max(1, tournamentMeta.currentSwissRound || 1);
+    const currentRoundMatches = matches.filter((match) => match.stage === "swiss" && (match.swissRound ?? match.round) === currentRound);
+    const unfinished = currentRoundMatches.filter((match) => !match.isBye && match.teamAId && match.teamBId && !match.winnerId);
+
+    if (unfinished.length > 0) {
+      toast({
+        title: "Раунд не завершен",
+        description: `Сначала завершите все матчи раунда ${currentRound}`,
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const swissRoundsTotal = Math.max(3, tournamentMeta.swissRoundsTotal || 3);
+
+    if (currentRound >= swissRoundsTotal) {
+      const playoffAlreadyExists = matches.some((match) => match.stage === "playoff");
+      if (playoffAlreadyExists) {
+        toast({
+          title: "Плей-офф уже сформирован",
+          description: "Top-4 уже переведён в финальную сетку",
+        });
+        return;
+      }
+
+      const standings = buildSwissStandings(teams, matches);
+      const playoffBracket = buildTop4PlayoffBracket(standings);
+
+      if (playoffBracket.length < 3) {
+        toast({
+          title: "Недостаточно команд",
+          description: "Для плей-офф Top-4 нужно минимум 4 команды",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      const playoffMeta: TournamentMeta = {
+        ...tournamentMeta,
+        phase: "playoff",
+        swissRoundsTotal,
+        currentSwissRound: swissRoundsTotal,
+      };
+
+      void saveTournamentState(teams, [...matches, ...playoffBracket], playoffMeta);
+      toast({
+        title: "Swiss завершён",
+        description: "Top-4 сформирован в плей-офф (полуфиналы + финал)",
+      });
+      return;
+    }
+
+    const nextRound = currentRound + 1;
+    const alreadyCreated = matches.some(
+      (match) => match.stage === "swiss" && (match.swissRound ?? match.round) === nextRound,
+    );
+    if (alreadyCreated) {
+      toast({
+        title: "Раунд уже существует",
+        description: `Раунд ${nextRound} уже создан`,
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const standings = buildSwissStandings(teams, matches);
+    const nextRoundMatches = swissPairingsFromStandings(
+      standings,
+      matches,
+      nextRound,
+      tournamentMeta.allowRematch,
+    );
+
+    const nextMeta: TournamentMeta = {
+      ...tournamentMeta,
+      phase: "swiss",
+      currentSwissRound: nextRound,
+      swissRoundsTotal,
+    };
+
+    void saveTournamentState(teams, [...matches, ...nextRoundMatches], nextMeta);
+    toast({
+      title: `Раунд ${nextRound} создан`,
+      description: `Добавлено ${nextRoundMatches.length} матчей`,
+    });
+  };
+
+  const handleTournamentFormatChange = (format: TournamentMeta["format"]) => {
+    const nextMeta: TournamentMeta = {
+      ...DEFAULT_TOURNAMENT_META,
+      ...tournamentMeta,
+      format,
+      phase: format === "swiss" ? "registration" : "playoff",
+      currentSwissRound: format === "swiss" ? tournamentMeta.currentSwissRound : 0,
+    };
+
+    void updateTournamentMeta(nextMeta);
+  };
+
+  const handlePrimaryGenerate = () => {
+    if (tournamentMeta.format === "swiss") {
+      initializeSwissBracket();
+      return;
+    }
+    generatePlayoffBracket();
   };
 
   const clearData = () => {
@@ -621,6 +1340,132 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
       clearAllData();
     }
   };
+
+  const handleCyberLobbyUrlParse = useCallback(() => {
+    const lobbyId = extractCyberLobbyIdFromText(cyberLobbyUrlInput);
+    if (!lobbyId) {
+      toast({
+        title: "Не удалось распознать lobbyId",
+        description: "Вставь ссылку на матч/лобби CyberShoke или сам числовой ID",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setCyberLobbyIdInput(String(lobbyId));
+    toast({
+      title: "Lobby ID подставлен",
+      description: `Найдено: ${lobbyId}`,
+    });
+  }, [cyberLobbyUrlInput, extractCyberLobbyIdFromText, toast]);
+
+  const handleCyberLobbyLinkSave = useCallback(async () => {
+    if (!isAdmin) {
+      toast({
+        title: "Доступ запрещен",
+        description: "Только администратор может привязывать матчи к CyberShoke",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (!selectedCyberMatchId) {
+      toast({ title: "Выбери матч", description: "Сначала выбери матч для привязки", variant: "destructive" });
+      return;
+    }
+
+    const lobbyIdValue = Number(cyberLobbyIdInput.trim());
+    if (!Number.isInteger(lobbyIdValue) || lobbyIdValue <= 0) {
+      toast({ title: "Некорректный lobbyId", description: "Введи положительный номер лобби", variant: "destructive" });
+      return;
+    }
+
+    setIsCyberLinking(true);
+    try {
+      await linkMatchToCyberShokeLobby(selectedCyberMatchId, lobbyIdValue, cyberAutoSyncEnabled);
+      setCyberSyncResult(null);
+      await refreshCyberStatus();
+
+      toast({
+        title: "Привязка сохранена",
+        description: `Матч привязан к lobbyId ${lobbyIdValue}`,
+      });
+    } catch (error) {
+      toast({
+        title: "Не удалось сохранить привязку",
+        description: error instanceof Error ? error.message : "Ошибка сохранения",
+        variant: "destructive",
+      });
+    } finally {
+      setIsCyberLinking(false);
+    }
+  }, [
+    cyberAutoSyncEnabled,
+    cyberLobbyIdInput,
+    isAdmin,
+    linkMatchToCyberShokeLobby,
+    refreshCyberStatus,
+    selectedCyberMatchId,
+    toast,
+  ]);
+
+  const handleCyberLobbyLinkClear = useCallback(async () => {
+    if (!isAdmin) return;
+    if (!selectedCyberMatchId) return;
+
+    setIsCyberLinking(true);
+    try {
+      await linkMatchToCyberShokeLobby(selectedCyberMatchId, null, false);
+      setCyberLobbyIdInput("");
+      setCyberSyncResult(null);
+      await refreshCyberStatus();
+      toast({
+        title: "Привязка удалена",
+        description: "Матч больше не связан с CyberShoke lobbyId",
+      });
+    } catch (error) {
+      toast({
+        title: "Ошибка удаления привязки",
+        description: error instanceof Error ? error.message : "Не удалось удалить привязку",
+        variant: "destructive",
+      });
+    } finally {
+      setIsCyberLinking(false);
+    }
+  }, [isAdmin, linkMatchToCyberShokeLobby, refreshCyberStatus, selectedCyberMatchId, toast]);
+
+  const handleCyberShokeLinkedSync = useCallback(async () => {
+    if (!isAdmin) {
+      toast({
+        title: "Доступ запрещен",
+        description: "Только администратор может запускать синхронизацию",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setIsCyberSyncing(true);
+    try {
+      const result = await syncCyberShokeLinked({
+        overwriteFinished: false,
+        dryRun: false,
+      });
+      setCyberSyncResult(result);
+      await refreshCyberStatus();
+      toast({
+        title: "Синхронизация завершена",
+        description: `Обновлено матчей: ${result.syncedMatches}`,
+      });
+    } catch (error) {
+      toast({
+        title: "Ошибка синхронизации",
+        description: error instanceof Error ? error.message : "Не удалось получить данные CyberShoke",
+        variant: "destructive",
+      });
+    } finally {
+      setIsCyberSyncing(false);
+    }
+  }, [isAdmin, refreshCyberStatus, syncCyberShokeLinked, toast]);
 
   const updateMatchScore = useCallback((matchId: string, updates: Partial<Match>) => {
     if (!isAdmin) {
@@ -647,6 +1492,7 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
     const updatedMatches = newMatches.map(m => ({ ...m }));
     
     updatedMatches.forEach(m => {
+      if (m.stage === "swiss") return;
       if (!m.nextMatchId || !m.winnerId) return;
       const nextMatch = updatedMatches.find(nm => nm.id === m.nextMatchId);
       if (!nextMatch) return;
@@ -710,9 +1556,10 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
     const filledResults = prevResults.filter((_, i) => i <= mapIndex);
     const { wA, wB } = countWins(filledResults);
 
-    // Матч завершён когда одна из команд выиграла 2 карты ИЛИ все 3 карты сыграны
+    // Матч завершён когда одна из команд набрала нужное число побед по картам
     const totalMaps = maps.length;
-    const isMatchDone = wA === 2 || wB === 2 || mapIndex + 1 >= totalMaps;
+    const mapsToWin = totalMaps >= 5 ? 3 : 2;
+    const isMatchDone = wA >= mapsToWin || wB >= mapsToWin || mapIndex + 1 >= totalMaps;
 
     // Суммарная статистика по всем сыгранным картам
     const calcTotalStats = (results: MapResult[]): MatchStats => {
@@ -739,7 +1586,7 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
     if (isMatchDone) {
       if (wA > wB) winnerId = match.teamAId;
       else if (wB > wA) winnerId = match.teamBId;
-      else winnerId = null; // ничья — не должна случаться в BO3
+      else winnerId = null; // ничья для серии не ожидается
     }
 
     // Строим обновлённый массив матчей
@@ -760,6 +1607,7 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
       const updatedMatches = newMatches.map(m => ({ ...m }));
       updatedMatches.forEach(m => {
         if (m.id !== matchId) return;
+        if (m.stage === "swiss") return;
         if (!m.nextMatchId || !winnerId) return;
         const nextMatch = updatedMatches.find(nm => nm.id === m.nextMatchId);
         if (!nextMatch) return;
@@ -798,62 +1646,402 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
   }
 
   const userTeam = getUserTeam();
+  const isSwissMode = tournamentMeta.format === "swiss";
+  const swissMatches = matches.filter((match) => match.stage === "swiss");
+  const swissStandings = buildSwissStandings(teams, matches);
+  const swissRoundsTarget = Math.max(3, tournamentMeta.swissRoundsTotal || 3);
+  const swissRounds = Array.from(
+    new Set(swissMatches.map((match) => match.swissRound ?? match.round)),
+  ).sort((a, b) => a - b);
+  const activeSwissRound = selectedSwissRound && swissRounds.includes(selectedSwissRound)
+    ? selectedSwissRound
+    : swissRounds.includes(tournamentMeta.currentSwissRound)
+      ? tournamentMeta.currentSwissRound
+      : swissRounds[swissRounds.length - 1] ?? 0;
+  const activeSwissRoundIndex = swissRounds.indexOf(activeSwissRound);
+  const activeSwissRoundMatches = swissMatches
+    .filter((match) => (match.swissRound ?? match.round) === activeSwissRound)
+    .sort((a, b) => (a.tableNo ?? a.matchIndex) - (b.tableNo ?? b.matchIndex));
+  const setSwissRoundWithDirection = (targetRound: number) => {
+    if (!targetRound || targetRound === activeSwissRound) return;
+    setSwissRoundDirection(targetRound > activeSwissRound ? "next" : "prev");
+    setSelectedSwissRound(targetRound);
+  };
+  const currentSwissRoundMatches = swissMatches.filter(
+    (match) => (match.swissRound ?? match.round) === tournamentMeta.currentSwissRound,
+  );
+  const hasOpenSwissMatches = currentSwissRoundMatches.some(
+    (match) => !match.isBye && match.teamAId && match.teamBId && !match.winnerId,
+  );
+  const readyTeamsCount = teams.filter((team) => team.players.filter((p) => p.name).length === 2).length;
+  const openSlotsCount = teams.reduce((sum, team) => sum + (2 - team.players.filter((p) => p.name).length), 0);
+  const activeMatchesCount = matches.filter((m) => m.teamAId && m.teamBId && !m.winnerId).length;
+  const playoffMatches = matches.filter((m) => m.stage !== "swiss");
+  const hasTop4PlayoffBracket = playoffMatches.length > 0;
+  const hasFinalWinner = playoffMatches.some((m) => m.round === 3 && !!m.winnerId);
+  const hasFinalMatch = playoffMatches.some((m) => m.round === 3 && m.teamAId && m.teamBId && !m.winnerId);
+  const hasSemiMatches = playoffMatches.some((m) => m.round === 2 && m.teamAId && m.teamBId);
+  const hasQuarterMatches = playoffMatches.some((m) => m.round === 1 && m.teamAId && m.teamBId);
+  const swissRoundFinished = !hasOpenSwissMatches && tournamentMeta.currentSwissRound > 0;
+  const canProgressSwiss = swissRoundFinished && !hasTop4PlayoffBracket;
+  const swissActionLabel = hasTop4PlayoffBracket
+    ? "Top-4 уже сформирован"
+    : tournamentMeta.currentSwissRound >= swissRoundsTarget
+      ? "Сформировать Top-4 плей-офф"
+      : "Следующий раунд";
+  const currentStageLabel = isSwissMode
+    ? hasTop4PlayoffBracket
+      ? hasFinalWinner
+        ? "Плей-офф завершён"
+        : hasFinalMatch
+          ? "Идёт финал Top-4"
+          : hasSemiMatches
+            ? "Полуфиналы Top-4"
+            : "Плей-офф Top-4"
+      : tournamentMeta.currentSwissRound <= 0
+        ? "Подготовка швейцарки"
+        : hasOpenSwissMatches
+          ? `Идёт швейцарский раунд ${tournamentMeta.currentSwissRound}`
+          : tournamentMeta.currentSwissRound >= swissRoundsTarget
+            ? "Swiss завершён, готов к Top-4"
+            : `Ожидание раунда ${tournamentMeta.currentSwissRound + 1}`
+    : hasFinalWinner
+      ? "Финал завершен"
+      : hasFinalMatch
+        ? "Идет финал"
+        : hasSemiMatches
+          ? "Полуфиналы"
+          : hasQuarterMatches
+            ? "Четвертьфиналы"
+            : teams.length >= 2
+              ? "Подготовка сетки"
+              : "Регистрация команд";
+  const bracketContainerClass =
+    bracketUiVariant === "neon"
+      ? "bracket-shell bracket-shell-neon"
+      : bracketUiVariant === "broadcast"
+        ? "bracket-shell bracket-shell-broadcast"
+        : "bracket-shell bracket-shell-clean";
+  const bracketBoardClass =
+    bracketUiVariant === "neon"
+      ? "bracket-board bracket-board-neon"
+      : bracketUiVariant === "broadcast"
+        ? "bracket-board bracket-board-broadcast"
+        : "bracket-board bracket-board-clean";
+  const bracketLineDash = bracketUiVariant === "clean" ? "7 7" : bracketUiVariant === "neon" ? "3 5" : "0";
+  const bracketLineWidth = bracketUiVariant === "broadcast" ? 3.4 : bracketUiVariant === "neon" ? 3 : 2.2;
+  const bracketDotOpacity = bracketUiVariant === "broadcast" ? 0.92 : bracketUiVariant === "neon" ? 0.95 : 0.68;
+  const quarterFinalMatches = playoffMatches.filter((m) => m.round === 1).length;
+  const semiFinalMatches = playoffMatches.filter((m) => m.round === 2).length;
+  const grandFinalMatches = playoffMatches.filter((m) => m.round === 3).length;
+  const isTop4CompactBracket = quarterFinalMatches === 0 && semiFinalMatches > 0;
+  const swissProgressPercent = Math.round(
+    (Math.min(tournamentMeta.currentSwissRound, swissRoundsTarget) /
+      Math.max(swissRoundsTarget, 1)) *
+      100,
+  );
+  const formatMatchCount = (count: number) => `${count} ${count === 1 ? "матч" : count < 5 ? "матча" : "матчей"}`;
+  const playoffBracketView = isTop4CompactBracket ? (
+    <div className="mx-auto w-[840px] max-w-full bracket-top4-shell">
+      <div className="bracket-round-labels bracket-round-labels-top4 mb-5 grid grid-cols-[320px_120px_320px]">
+        <div className="bracket-round-pill">
+          <span className="bracket-round-index">1/2</span>
+          <span>Полуфинал</span>
+          <span className="bracket-round-meta">{formatMatchCount(semiFinalMatches)}</span>
+        </div>
+        <div />
+        <div className="bracket-round-pill final">
+          <span className="bracket-round-index">GF</span>
+          <span>Гранд-финал</span>
+          <span className="bracket-round-meta">{formatMatchCount(grandFinalMatches)}</span>
+        </div>
+      </div>
+
+      <div className={`relative h-[470px] ${bracketBoardClass} bracket-board-top4`}>
+        <div className="pointer-events-none absolute inset-0">
+          <svg className="h-full w-full" viewBox="0 0 840 470" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="bracketCurveFinal" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stopColor={bracketUiVariant === "broadcast" ? "rgba(234,179,8,0.96)" : "rgba(168,85,247,0.82)"} />
+                <stop offset="100%" stopColor={bracketUiVariant === "clean" ? "rgba(34,197,94,0.36)" : "rgba(34,197,94,0.62)"} />
+              </linearGradient>
+            </defs>
+            <path className="bracket-connector bracket-connector-final" d="M580 128 C630 128 630 235 678 235" fill="none" stroke="url(#bracketCurveFinal)" strokeWidth={bracketLineWidth + 0.4} strokeDasharray={bracketLineDash} />
+            <path className="bracket-connector bracket-connector-final" d="M580 342 C630 342 630 235 678 235" fill="none" stroke="url(#bracketCurveFinal)" strokeWidth={bracketLineWidth + 0.4} strokeDasharray={bracketLineDash} />
+            <circle className="bracket-joint" cx="580" cy="128" r="4" fill="hsl(var(--primary))" fillOpacity={bracketDotOpacity} />
+            <circle className="bracket-joint" cx="580" cy="342" r="4" fill="hsl(var(--primary))" fillOpacity={bracketDotOpacity} />
+            <circle className="bracket-joint bracket-joint-final" cx="678" cy="235" r="5" fill={bracketUiVariant === "broadcast" ? "rgba(234,179,8,0.95)" : "rgba(168,85,247,0.95)"} />
+          </svg>
+        </div>
+
+        <div className="absolute left-[40px] top-0 h-full w-[280px]">
+          {playoffMatches.filter((m) => m.round === 2).map((match, idx) => (
+            <div key={match.id} className="absolute left-0 right-0 h-[128px]" style={{ top: `${64 + idx * 214}px` }}>
+              <MatchCard
+                match={match}
+                teams={teams}
+                bracketStyle={bracketUiVariant}
+                draftsRef={matchDraftsRef}
+                initDraft={initDraftFromMatch}
+                onUpdate={(updates) => updateMatchScore(match.id, updates)}
+                isAdmin={isAdmin}
+                isUser={isUser}
+              />
+            </div>
+          ))}
+        </div>
+
+        <div className="absolute left-[520px] top-0 h-full w-[280px]">
+          {playoffMatches.filter((m) => m.round === 3).map((match, idx) => (
+            <div key={match.id} className="absolute left-0 right-0 h-[128px]" style={{ top: `${171 + idx * 150}px` }}>
+              <div className="absolute -top-7 inset-x-0 flex items-center justify-center gap-1 text-[11px] font-black uppercase tracking-[0.24em] text-yellow-400">
+                <Trophy className="h-3.5 w-3.5" />
+                Финал
+              </div>
+              <div className="bracket-final-wrap h-full rounded-xl">
+                <MatchCard
+                  match={match}
+                  teams={teams}
+                  isFinal
+                  bracketStyle={bracketUiVariant}
+                  draftsRef={matchDraftsRef}
+                  initDraft={initDraftFromMatch}
+                  onUpdate={(updates) => updateMatchScore(match.id, updates)}
+                  isAdmin={isAdmin}
+                  isUser={isUser}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  ) : (
+    <div className="mx-auto w-[960px]">
+      <div className="bracket-round-labels mb-5 grid grid-cols-[256px_96px_256px_96px_256px]">
+        <div className="bracket-round-pill">
+          <span className="bracket-round-index">1/4</span>
+          <span>Четвертьфинал</span>
+          <span className="bracket-round-meta">{formatMatchCount(quarterFinalMatches)}</span>
+        </div>
+        <div />
+        <div className="bracket-round-pill">
+          <span className="bracket-round-index">1/2</span>
+          <span>Полуфинал</span>
+          <span className="bracket-round-meta">{formatMatchCount(semiFinalMatches)}</span>
+        </div>
+        <div />
+        <div className="bracket-round-pill final">
+          <span className="bracket-round-index">GF</span>
+          <span>Гранд-финал</span>
+          <span className="bracket-round-meta">{formatMatchCount(grandFinalMatches)}</span>
+        </div>
+      </div>
+
+      <div className={`relative h-[600px] ${bracketBoardClass}`}>
+        <div className="pointer-events-none absolute inset-0">
+          <svg className="h-full w-full" viewBox="0 0 960 600" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="bracketCurveMain" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity={bracketUiVariant === "clean" ? 0.55 : 0.9} />
+                <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity={bracketUiVariant === "broadcast" ? 0.38 : 0.16} />
+              </linearGradient>
+              <linearGradient id="bracketCurveFinal" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stopColor={bracketUiVariant === "broadcast" ? "rgba(234,179,8,0.96)" : "rgba(168,85,247,0.82)"} />
+                <stop offset="100%" stopColor={bracketUiVariant === "clean" ? "rgba(34,197,94,0.36)" : "rgba(34,197,94,0.62)"} />
+              </linearGradient>
+            </defs>
+            <path className="bracket-connector" d="M256 84 C304 84 304 156 352 156" fill="none" stroke="url(#bracketCurveMain)" strokeWidth={bracketLineWidth} strokeDasharray={bracketLineDash} />
+            <path className="bracket-connector" d="M256 229 C304 229 304 156 352 156" fill="none" stroke="url(#bracketCurveMain)" strokeWidth={bracketLineWidth} strokeDasharray={bracketLineDash} />
+            <path className="bracket-connector" d="M256 374 C304 374 304 446 352 446" fill="none" stroke="url(#bracketCurveMain)" strokeWidth={bracketLineWidth} strokeDasharray={bracketLineDash} />
+            <path className="bracket-connector" d="M256 519 C304 519 304 446 352 446" fill="none" stroke="url(#bracketCurveMain)" strokeWidth={bracketLineWidth} strokeDasharray={bracketLineDash} />
+            <path className="bracket-connector bracket-connector-final" d="M608 156 C656 156 656 300 704 300" fill="none" stroke="url(#bracketCurveFinal)" strokeWidth={bracketLineWidth + 0.4} strokeDasharray={bracketLineDash} />
+            <path className="bracket-connector bracket-connector-final" d="M608 446 C656 446 656 300 704 300" fill="none" stroke="url(#bracketCurveFinal)" strokeWidth={bracketLineWidth + 0.4} strokeDasharray={bracketLineDash} />
+            <circle className="bracket-joint" cx="352" cy="156" r="4" fill="hsl(var(--primary))" fillOpacity={bracketDotOpacity} />
+            <circle className="bracket-joint" cx="352" cy="446" r="4" fill="hsl(var(--primary))" fillOpacity={bracketDotOpacity} />
+            <circle className="bracket-joint bracket-joint-final" cx="704" cy="300" r="5" fill={bracketUiVariant === "broadcast" ? "rgba(234,179,8,0.95)" : "rgba(168,85,247,0.95)"} />
+          </svg>
+        </div>
+
+        <div className="absolute left-0 top-0 h-full w-[256px]">
+          {playoffMatches.filter((m) => m.round === 1).map((match, idx) => (
+            <div key={match.id} className="absolute left-0 right-0 h-[128px]" style={{ top: `${20 + idx * 145}px` }}>
+              <MatchCard
+                match={match}
+                teams={teams}
+                bracketStyle={bracketUiVariant}
+                draftsRef={matchDraftsRef}
+                initDraft={initDraftFromMatch}
+                onUpdate={(updates) => updateMatchScore(match.id, updates)}
+                isAdmin={isAdmin}
+                isUser={isUser}
+              />
+            </div>
+          ))}
+        </div>
+
+        <div className="absolute left-[352px] top-0 h-full w-[256px]">
+          {playoffMatches.filter((m) => m.round === 2).map((match, idx) => (
+            <div key={match.id} className="absolute left-0 right-0 h-[128px]" style={{ top: `${92 + idx * 290}px` }}>
+              <MatchCard
+                match={match}
+                teams={teams}
+                bracketStyle={bracketUiVariant}
+                draftsRef={matchDraftsRef}
+                initDraft={initDraftFromMatch}
+                onUpdate={(updates) => updateMatchScore(match.id, updates)}
+                isAdmin={isAdmin}
+                isUser={isUser}
+              />
+            </div>
+          ))}
+        </div>
+
+        <div className="absolute left-[704px] top-0 h-full w-[256px]">
+          {playoffMatches.filter((m) => m.round === 3).map((match, idx) => (
+            <div key={match.id} className="absolute left-0 right-0 h-[128px]" style={{ top: `${236 + idx * 150}px` }}>
+              <div className="absolute -top-7 inset-x-0 flex items-center justify-center gap-1 text-[11px] font-black uppercase tracking-[0.24em] text-yellow-400">
+                <Trophy className="h-3.5 w-3.5" />
+                Финал
+              </div>
+              <div className="bracket-final-wrap h-full rounded-xl">
+                <MatchCard
+                  match={match}
+                  teams={teams}
+                  isFinal
+                  bracketStyle={bracketUiVariant}
+                  draftsRef={matchDraftsRef}
+                  initDraft={initDraftFromMatch}
+                  onUpdate={(updates) => updateMatchScore(match.id, updates)}
+                  isAdmin={isAdmin}
+                  isUser={isUser}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 
   return (
-    <div className="min-h-screen bg-background p-6 space-y-8">
-      <header className="flex items-center justify-between border-b border-border pb-6">
-        <div className="flex items-center gap-3">
-          <div className="bg-primary/20 p-3 rounded-lg">
-            <Trophy className="w-12 h-12 text-primary" />
+    <div className="arena-shell min-h-screen bg-background p-6 space-y-8">
+      <header className="arena-topbar flex items-center justify-between border-b border-border pb-6">
+        <div className="flex items-center gap-4">
+          <div className="arena-logo-plate" aria-hidden="true">
+            <div className="arena-logo-core">
+              <span className="arena-logo-text">CS2</span>
+            </div>
+            <div className="arena-logo-mark">
+              <Crosshair className="w-4 h-4" />
+            </div>
           </div>
           <div>
-            <h1 className="text-3xl font-display font-bold uppercase tracking-widest text-foreground">
+            <h1 className="arena-title text-3xl font-display font-bold uppercase tracking-widest text-foreground">
               CS2 Турнирчик <span className="text-primary">Астемирчик</span>
             </h1>
             <p className="text-muted-foreground text-sm font-sans tracking-wide">  пушки-какашки</p>
           </div>
         </div>
-        {isAdmin && (
-          <Button variant="outline" size="sm" onClick={clearData} className="text-destructive hover:bg-destructive/10 hover:text-destructive border-destructive/20">
-            Сбросить турнир
-          </Button>
-        )}
+
+        <div className="arena-header-actions">
+          <div className="arena-status-row">
+            <span className={`arena-status-chip ${activeMatchesCount > 0 ? "is-live" : "is-idle"}`}>
+              <span className="arena-status-dot" />
+              {activeMatchesCount > 0 ? `МАТЧИ ${activeMatchesCount}` : "Ожидание"}
+            </span>
+            <span className="arena-status-chip is-stage">{currentStageLabel}</span>
+            <span className="arena-status-chip is-bo">BO3</span>
+          </div>
+
+          <div className="arena-skin-switch header-skin-switch" role="group" aria-label="Полный стиль сайта">
+            {UI_SKINS.map((skin) => (
+              <button
+                key={skin.id}
+                type="button"
+                className={`arena-skin-btn ${uiSkin === skin.id ? "is-active" : ""}`}
+                onClick={() => applyUiSkin(skin.id)}
+                aria-pressed={uiSkin === skin.id}
+              >
+                <span className="arena-skin-title">{skin.label}</span>
+                <span className="arena-skin-tag">{skin.tag}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="arena-color-switch" role="group" aria-label="Цветовая палитра">
+            {ARENA_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className={`arena-color-btn ${arenaPreset === preset.id ? "is-active" : ""}`}
+                aria-pressed={arenaPreset === preset.id}
+                onClick={() => setArenaPreset(preset.id)}
+                title={uiSkin === "premium" ? `Premium: ${preset.label}` : `Legacy: ${preset.label}`}
+              >
+                <span className="arena-color-dot" style={{ background: preset.swatch }} />
+              </button>
+            ))}
+          </div>
+
+          {isAdmin && (
+            <Button variant="outline" size="sm" onClick={clearData} className="text-destructive hover:bg-destructive/10 hover:text-destructive border-destructive/20">
+              Сбросить турнир
+            </Button>
+          )}
+        </div>
       </header>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="bg-card/50 border border-border grid w-full" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }}>
-          <TabsTrigger value="tournament" className="flex items-center gap-2">
-            <Trophy className="w-4 h-4" /> Турнир
+        <TabsList className="arena-nav-list">
+          <TabsTrigger value="tournament" className="arena-nav-trigger">
+            <Trophy className="w-4 h-4" /> Сетка
           </TabsTrigger>
-          <TabsTrigger value="pickban" className="flex items-center gap-2">
+          <TabsTrigger value="pickban" className="arena-nav-trigger">
             <Wand2 className="w-4 h-4" /> Пики/Баны
           </TabsTrigger>
-          <TabsTrigger value="players" className="flex items-center gap-2">
+          <TabsTrigger value="players" className="arena-nav-trigger">
             <Users2 className="w-4 h-4" /> Игроки
           </TabsTrigger>
-          <TabsTrigger value="stats" className="flex items-center gap-2">
-            <BarChart3 className="w-4 h-4" /> Статистика
+          <TabsTrigger value="stats" className="arena-nav-trigger">
+            <BarChart3 className="w-4 h-4" /> Рейтинг
           </TabsTrigger>
-          <TabsTrigger value="history" className="flex items-center gap-2">
+          <TabsTrigger value="history" className="arena-nav-trigger">
             <Swords className="w-4 h-4" /> История
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="tournament" className="space-y-8">
+        <TabsContent value="tournament" className="space-y-8 tab-content">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
             <div className="space-y-6">
-              <Card className="border-primary/20 bg-card/50 backdrop-blur">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2 text-xl">
-                    <Users className="w-5 h-5 text-primary" />
+              <Card className="team-focus-card backdrop-blur">
+                <CardHeader className="pb-3">
+                  <CardTitle className="flex items-center gap-2 text-2xl">
+                    <Users className="w-6 h-6 text-primary" />
                     Управление командами
                   </CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-6">
+                <CardContent className="space-y-5">
+                  <div className="team-hero">
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="rounded-lg border border-white/10 bg-background/35 px-2 py-2 text-center">
+                        <p className="text-[10px] uppercase tracking-[0.2em] text-muted-foreground">Кол Команд</p>
+                        <p className="font-display text-2xl font-black text-primary">{teams.length}</p>
+                      </div>
+                      <div className="rounded-lg border border-white/10 bg-background/35 px-2 py-2 text-center">
+                        <p className="text-[10px] uppercase tracking-[0.2em] text-muted-foreground">Собранных команд</p>
+                        <p className="font-display text-2xl font-black text-emerald-400">{readyTeamsCount}</p>
+                      </div>
+                      <div className="rounded-lg border border-white/10 bg-background/35 px-2 py-2 text-center">
+                        <p className="text-[10px] uppercase tracking-[0.2em] text-muted-foreground">Слоты</p>
+                        <p className="font-display text-2xl font-black text-violet-300">{openSlotsCount}</p>
+                      </div>
+                    </div>
+                  </div>
                   {/* Форма создания новой команды */}
                   {(!isAdmin && userTeam) ? (
-                    <div className="space-y-3 p-4 rounded-lg bg-primary/5 border border-primary/20">
-                      <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Ваша команда</h3>
+                    <div className="team-builder-block space-y-3 p-4 md:p-5">
+                      <h3 className="text-base font-semibold uppercase tracking-wider text-muted-foreground">Ваша команда</h3>
                       <div className="flex items-center gap-3">
                         <div className="w-10 h-10 rounded-lg flex items-center justify-center font-bold text-lg" style={{ backgroundColor: userTeam.color + '30', color: userTeam.color }}>
                           {userTeam.name[0]?.toUpperCase()}
@@ -866,26 +2054,26 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
                       <p className="text-xs text-muted-foreground">Чтобы создать другую команду, удалите текущую.</p>
                     </div>
                   ) : (
-                  <div className="space-y-3 p-4 rounded-lg bg-background/50 border border-border">
-                    <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Новая команда</h3>
-                    <div className="space-y-2">
+                  <div className="team-builder-block space-y-4 p-4 md:p-5">
+                    <h3 className="text-base font-semibold uppercase tracking-wider text-muted-foreground">Новая команда</h3>
+                    <div className="space-y-3">
                       <div className="flex gap-2">
                         <Input 
                           placeholder="Название команды" 
                           value={newTeamName}
                           onChange={(e) => setNewTeamName(e.target.value)}
-                          className="bg-background"
+                          className="bg-background h-12 text-base"
                           data-testid="input-team-name"
                         />
                         <Input 
                           type="color" 
                           value={newTeamColor}
                           onChange={(e) => setNewTeamColor(e.target.value)}
-                          className="w-14 p-1 cursor-pointer bg-background"
+                          className="w-16 h-12 p-1 cursor-pointer bg-background"
                           data-testid="input-team-color"
                         />
                       </div>
-                      <Button onClick={handleAddTeam} className="w-full" data-testid="button-add-team">
+                      <Button onClick={handleAddTeam} className="w-full h-12 text-base font-bold shadow-[0_0_18px_hsl(var(--primary)/0.34)]" data-testid="button-add-team">
                         <Plus className="w-4 h-4 mr-2" /> Добавить команду
                       </Button>
                     </div>
@@ -893,14 +2081,14 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
                   )}
 
                   {/* Форма вступления в команду */}
-                  <div className="space-y-3 p-4 rounded-lg bg-background/50 border border-border">
-                    <h3 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Вступить в команду</h3>
+                  <div className="team-builder-block space-y-3 p-4 md:p-5">
+                    <h3 className="text-base font-semibold uppercase tracking-wider text-muted-foreground">Вступить в команду</h3>
                     <div className="space-y-3">
                       <Select 
                         value={selectedTeamId} 
                         onValueChange={setSelectedTeamId}
                       >
-                        <SelectTrigger className="bg-background">
+                        <SelectTrigger className="bg-background h-12 text-base">
                           <SelectValue placeholder="Выберите команду" />
                         </SelectTrigger>
                         <SelectContent>
@@ -941,16 +2129,16 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
                               placeholder="Ник Игрок 1" 
                               value={player1Name}
                               onChange={(e) => setPlayer1Name(e.target.value)}
-                              className="bg-background"
+                              className="bg-background h-11"
                             />
                             <Input 
                               placeholder="Ник Игрок 2" 
                               value={player2Name}
                               onChange={(e) => setPlayer2Name(e.target.value)}
-                              className="bg-background"
+                              className="bg-background h-11"
                             />
                           </div>
-                          <Button onClick={handleAddPlayers} variant="secondary" className="w-full">
+                          <Button onClick={handleAddPlayers} variant="secondary" className="w-full h-11 text-sm font-semibold">
                             <Users className="w-4 h-4 mr-2" /> Назначить игроков
                           </Button>
                         </>
@@ -1002,7 +2190,7 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
                                   ))}
                                 </div>
                               )}
-                              <Button onClick={handleAddPlayers} variant="secondary" className="w-full"
+                              <Button onClick={handleAddPlayers} variant="secondary" className="w-full h-11 text-sm font-semibold"
                                 disabled={!selectedTeamId || (teams.find(t => t.id === selectedTeamId)?.players.filter(p => p.name).length ?? 0) >= 2}>
                                 <Users className="w-4 h-4 mr-2" /> Вступить в команду
                               </Button>
@@ -1015,19 +2203,75 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
                 </CardContent>
               </Card>
 
-              <Card className="border-border bg-card/50 backdrop-blur">
+              <Card className="team-list-card backdrop-blur">
                 <CardHeader className="flex flex-row items-center justify-between">
-                  <CardTitle className="text-lg">Список команд ({teams.length})</CardTitle>
+                  <CardTitle className="text-xl">Список команд ({teams.length})</CardTitle>
                   {isAdmin && (
-                    <Button size="sm" onClick={generateBracket} data-testid="button-generate-bracket">
-                      Создать сетку
-                    </Button>
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <Select
+                        value={tournamentMeta.format}
+                        onValueChange={(value) => handleTournamentFormatChange(value as TournamentMeta["format"])}
+                      >
+                        <SelectTrigger className="w-[180px] h-9 bg-background/70">
+                          <SelectValue placeholder="Формат турнира" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="single_elimination">Плей-офф</SelectItem>
+                          <SelectItem value="swiss">Швейцарская</SelectItem>
+                        </SelectContent>
+                      </Select>
+
+                      {tournamentMeta.format === "swiss" && (
+                        <Select
+                          value={String(swissRoundsTarget)}
+                          onValueChange={(value) => {
+                            const rounds = Number(value);
+                            if (!Number.isFinite(rounds)) return;
+                            void updateTournamentMeta({
+                              ...tournamentMeta,
+                              swissRoundsTotal: Math.max(3, Math.min(9, rounds)),
+                            });
+                          }}
+                        >
+                          <SelectTrigger className="w-[130px] h-9 bg-background/70">
+                            <SelectValue placeholder="Раунды" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {[3, 4, 5, 6, 7].map((rounds) => (
+                              <SelectItem key={rounds} value={String(rounds)}>
+                                {rounds} раундов
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+
+                      <Button
+                        size="sm"
+                        className="shadow-[0_0_16px_hsl(var(--primary)/0.32)]"
+                        onClick={handlePrimaryGenerate}
+                        data-testid="button-generate-bracket"
+                      >
+                        {tournamentMeta.format === "swiss" ? "Запустить швейцарку" : "Создать сетку"}
+                      </Button>
+
+                      {tournamentMeta.format === "swiss" && tournamentMeta.currentSwissRound > 0 && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={generateNextSwissRound}
+                          disabled={!canProgressSwiss}
+                        >
+                          {swissActionLabel}
+                        </Button>
+                      )}
+                    </div>
                   )}
                 </CardHeader>
                 <CardContent>
-                  <div className="space-y-3 max-h-[300px] overflow-y-auto pr-2">
+                  <div className="space-y-3 max-h-[420px] overflow-y-auto pr-2">
                     {teams.length === 0 && (
-                      <div className="text-center p-4 text-muted-foreground border border-dashed rounded-lg">
+                      <div className="text-center p-6 text-muted-foreground border border-dashed rounded-xl bg-background/30">
                         Команд пока нет
                       </div>
                     )}
@@ -1036,18 +2280,40 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
                       const filledSlots = team.players.filter(p => p.name).length;
                       
                       return (
-                        <div key={team.id} className="flex items-start justify-between p-3 rounded-lg border border-border bg-background/50 group">
-                          <div className="flex-1 flex flex-col">
-                            <div className="flex items-center gap-2">
-                              <div className="w-2 h-2 rounded-full" style={{ backgroundColor: team.color }}></div>
-                              <span className="font-bold text-lg">{team.name}</span>
-                              {isUserInThisTeam && <Badge className="bg-green-500 text-xs">Вы здесь</Badge>}
+                        <div
+                          key={team.id}
+                          className="team-list-item team-list-item--emphasis group flex items-start justify-between gap-3 p-4 pl-5"
+                          style={{ ["--team-color" as any]: team.color }}
+                        >
+                          <div className="flex-1 flex flex-col gap-3 min-w-0">
+                            <div className="team-list-item-head flex flex-wrap items-center gap-3">
+                              <div className="w-11 h-11 rounded-xl flex items-center justify-center font-black text-base ring-1 ring-white/10" style={{ backgroundColor: `${team.color}2E`, color: team.color }}>
+                                {team.name[0]?.toUpperCase() ?? "T"}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-black text-xl tracking-wide truncate">{team.name}</div>
+                                <div className="text-[11px] text-muted-foreground uppercase tracking-[0.16em]">
+                                  Состав {filledSlots}/2
+                                </div>
+                              </div>
+                              {isUserInThisTeam && <Badge className="bg-green-700 text-xs">Вы здесь</Badge>}
                               {filledSlots >= 2 && <Badge variant="outline" className="text-xs">Полная</Badge>}
+                              <Badge variant="outline" className="text-xs ml-auto">
+                                {filledSlots}/2
+                              </Badge>
                             </div>
-                            <div className="ml-4 mt-2 space-y-1 text-sm text-muted-foreground">
+
+                            <div className="team-slot-meter" aria-hidden="true">
+                              <div
+                                className="team-slot-meter-fill"
+                                style={{ width: `${(filledSlots / 2) * 100}%`, backgroundColor: team.color }}
+                              />
+                            </div>
+
+                            <div className="space-y-1.5 text-sm text-muted-foreground">
                               {team.players.length > 0 ? (
                                 team.players.map((p, index) => (
-                                  <div key={p.id} className="flex items-center gap-2">
+                                  <div key={p.id} className="team-player-chip flex items-center gap-2 rounded-md border border-white/5 bg-background/25 px-2 py-1.5">
                                     <Crosshair className="w-3 h-3 flex-shrink-0" />
                                     <span className={p.name ? "" : "italic opacity-50"}>
                                       {p.name || `Свободно`}
@@ -1089,7 +2355,7 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
                               )}
                             </div>
                           </div>
-                          <div className="flex gap-1">
+                          <div className="team-list-actions flex gap-1">
                             {/* Кнопка редактирования - для админа или создателя команды */}
                             {(isAdmin || team.createdBy === user?.username) && (
                               <>
@@ -1118,131 +2384,426 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
                   </div>
                 </CardContent>
               </Card>
-            </div>
 
-            <div className="lg:col-span-2 overflow-x-auto pb-4">
-              <div className="min-w-[900px] rounded-xl border border-border/50 p-8 backdrop-blur"
-                style={{ background: 'linear-gradient(135deg, hsl(var(--card)/0.4) 0%, hsl(var(--background)/0.6) 100%)' }}>
-                <h2 className="text-2xl font-display font-bold mb-10 text-center tracking-widest text-primary flex items-center justify-center gap-3">
-                  <Flame className="w-5 h-5" /> СЕТКА ПЛЕЙ-ОФФ <Flame className="w-5 h-5" />
-                </h2>
+              {isAdmin && (
+                <Card className="border-border bg-card/50 backdrop-blur">
+                  <CardHeader className="flex flex-row items-center justify-between gap-2">
+                    <CardTitle className="text-lg">Резервные копии и журнал</CardTitle>
+                    <div className="flex items-center gap-2">
+                      <Button size="sm" variant="outline" onClick={() => void refresh()} data-testid="button-refresh-admin">
+                        Обновить
+                      </Button>
+                      <Button size="sm" onClick={() => void createBackup("manual-admin")} data-testid="button-create-backup">
+                        <Save className="w-4 h-4 mr-2" />
+                        Создать копию
+                      </Button>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="rounded-lg border border-border/60 bg-background/40 p-3">
+                      <p className="text-xs text-muted-foreground">Последняя синхронизация</p>
+                      <p className="text-sm font-semibold">{formatDateTime(new Date(lastUpdate).toISOString())}</p>
+                    </div>
 
-                {/* Round labels */}
-                <div className="flex mb-4" style={{ paddingLeft: 0 }}>
-                  <div className="w-56 flex flex-col text-center text-xs font-bold tracking-widest text-muted-foreground uppercase">Четвертьфинал</div>
-                  <div className="flex-1" />
-                  <div
-                    className="w-16 flex flex-col text-center text-xs font-bold tracking-widest text-muted-foreground uppercase"
-                    style={{ opacity: 0 }}
-                  >
-                    Полуфинал
-                  </div>
-                  <div className="flex-1" />
-                  <div className="w-6 flex flex-col text-center text-xs font-bold tracking-widest text-muted-foreground uppercase"></div>
-                </div>
-                
-                <div className="relative flex items-center gap-0">
-                  {/* Round 1 */}
-                  <div className="flex flex-col justify-around w-56 shrink-0" style={{ gap: '4rem' }}>
-                    {matches.filter(m => m.round === 1).map(match => (
-                      <MatchCard key={match.id} match={match} teams={teams}
-                        draftsRef={matchDraftsRef}
-                        initDraft={initDraftFromMatch}
-                        onUpdate={(updates) => updateMatchScore(match.id, updates)} isAdmin={isAdmin} isUser={isUser} />
-                    ))}
-                  </div>
+                    <div className="space-y-3 rounded-lg border border-border/60 bg-background/40 p-3">
+                      <div className="space-y-1">
+                        <p className="text-sm font-semibold">CyberShoke: привязка `lobbyId` и автосинк</p>
+                        <p className="text-xs text-muted-foreground">
+                          Cookie берётся из `.env` (`CYBERSHOKE_COOKIE`). Ручной ввод больше не нужен.
+                        </p>
+                        <p className={`text-xs ${cyberStatus?.configured ? "text-emerald-400" : "text-amber-400"}`}>
+                          {cyberStatus?.configured
+                            ? "Cookie в .env найдена"
+                            : "Cookie в .env не найдена (синхронизация не запустится)"}
+                        </p>
+                        {cyberStatus && (
+                          <p className="text-xs text-muted-foreground">
+                            Привязано матчей: {cyberStatus.linkedMatches}, автосинк активен у {cyberStatus.activeLinkedMatches},{" "}
+                            интервал: {Math.round(cyberStatus.intervalMs / 1000)} сек, автопоиск:{" "}
+                            {cyberStatus.autoDiscoverEnabled ? "вкл" : "выкл"}
+                          </p>
+                        )}
+                      </div>
 
-                  {/* SVG connector: R1 → R2 */}
-                  <svg className="shrink-0 overflow-visible" width="80" height="100%" style={{ height: 'auto', alignSelf: 'stretch', minHeight: 320, opacity: 0 }}>
-                    {/* Top pair: match 0 → semi 0 top */}
-                    <path d="M0,80 C40,80 40,160 80,160" fill="none" stroke="url(#cg1)" strokeWidth="1.5" strokeDasharray="4,3" />
-                    {/* Bottom pair: match 1 → semi 0 bottom */}
-                    <path d="M0,240 C40,240 40,160 80,160" fill="none" stroke="url(#cg1)" strokeWidth="1.5" strokeDasharray="4,3" />
-                    {/* Top pair: match 2 → semi 1 top */}
-                    <path d="M0,400 C40,400 40,480 80,480" fill="none" stroke="url(#cg1)" strokeWidth="1.5" strokeDasharray="4,3" />
-                    {/* Bottom pair: match 3 → semi 1 bottom */}
-                    <path d="M0,560 C40,560 40,480 80,480" fill="none" stroke="url(#cg1)" strokeWidth="1.5" strokeDasharray="4,3" />
-                    <defs>
-                      <linearGradient id="cg1" x1="0%" y1="0%" x2="100%" y2="0%">
-                        <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity="0.5"/>
-                        <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity="0.15"/>
-                      </linearGradient>
-                    </defs>
-                  </svg>
-
-                  {/* Round 2 */}
-                  <div className="flex flex-col justify-around w-56 shrink-0" style={{ gap: '7rem' }}>
-                    {matches.filter(m => m.round === 2).map(match => (
-                      <MatchCard key={match.id} match={match} teams={teams}
-                        draftsRef={matchDraftsRef}
-                        initDraft={initDraftFromMatch}
-                        onUpdate={(updates) => updateMatchScore(match.id, updates)} isAdmin={isAdmin} isUser={isUser} />
-                    ))}
-                  </div>
-
-                  {/* SVG connector: R2 → Final */}
-                  <svg className="shrink-0 overflow-visible" width="80" height="100%" style={{ height: 'auto', alignSelf: 'stretch', minHeight: 320, opacity: 0 }}>
-                    {/* Semi 1 (top) → Final center */}
-                    <path d="M0,40 C40,40 40,160 80,160" fill="none" stroke="url(#cg2)" strokeWidth="1.5" strokeDasharray="4,3" />
-                    {/* Semi 2 (bottom) → Final center */}
-                    <path d="M0,280 C40,280 40,160 80,160" fill="none" stroke="url(#cg2)" strokeWidth="1.5" strokeDasharray="4,3" />
-                    <defs>
-                      <linearGradient id="cg2" x1="0%" y1="0%" x2="100%" y2="0%">
-                        <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity="0.5"/>
-                        <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity="0.15"/>
-                      </linearGradient>
-                    </defs>
-                  </svg>
-
-                  {/* Final */}
-                  <div className="flex flex-col justify-around w-56 shrink-0">
-                    {matches.filter(m => m.round === 3).map(match => (
-                      <div key={match.id} className="relative">
-                        <div className="absolute -top-7 left-1/2 -translate-x-1/2 flex items-center gap-1.5 whitespace-nowrap">
-                          <Trophy
-                            className="w-3.5 h-3.5 text-yellow-500"
-                            style={{
-                              width: '70px',
-                              height: '70px',
-                              marginTop: '44px',
-                              marginBottom: '44px',
-                              marginLeft: '40px',
-                            }}
-                          />
-                          <span
-                            className="text-yellow-500 font-display font-black tracking-widest uppercase"
-                            style={{
-                              color: 'transparent',
-                              backgroundImage:
-                                'linear-gradient(10deg, rgba(242, 145, 7, 1) 41%, rgba(255, 235, 107, 1) 61%)',
-                              backgroundClip: 'text',
-                              WebkitBackgroundClip: 'text',
-                              fontSize: '22px',
-                              verticalAlign: 'bottom',
-                              position: 'absolute',
-                              top: '-14px',
-                              left: '2px',
-                            }}
-                          >
-                            Финал
-                          </span>
+                      <div className="grid gap-2 md:grid-cols-[1.3fr_1fr]">
+                        <div className="space-y-1">
+                          <p className="text-xs text-muted-foreground">Матч</p>
+                          <Select value={selectedCyberMatchId} onValueChange={setSelectedCyberMatchId}>
+                            <SelectTrigger data-testid="select-cybershoke-match">
+                              <SelectValue placeholder="Выбери матч для привязки" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {cyberLinkableMatches.length === 0 ? (
+                                <SelectItem value="__empty" disabled>
+                                  Нет подходящих матчей
+                                </SelectItem>
+                              ) : (
+                                cyberLinkableMatches.map((match) => (
+                                  <SelectItem key={match.id} value={match.id}>
+                                    {formatMatchForSelect(match)}
+                                  </SelectItem>
+                                ))
+                              )}
+                            </SelectContent>
+                          </Select>
                         </div>
-                        <div className="ring-1 ring-yellow-500/30 shadow-[0_0_20px_rgba(234,179,8,0.1)] rounded-lg">
-                          <MatchCard match={match} teams={teams} isFinal
-                            draftsRef={matchDraftsRef}
-                            initDraft={initDraftFromMatch}
-                            onUpdate={(updates) => updateMatchScore(match.id, updates)} isAdmin={isAdmin} isUser={isUser} />
+
+                        <div className="space-y-1">
+                          <p className="text-xs text-muted-foreground">Lobby ID</p>
+                          <Input
+                            type="number"
+                            min={1}
+                            value={cyberLobbyIdInput}
+                            onChange={(event) => setCyberLobbyIdInput(event.target.value)}
+                            placeholder="Например: 6816820"
+                            data-testid="input-cybershoke-lobby-id"
+                          />
                         </div>
                       </div>
-                    ))}
-                  </div>
+
+                      <div className="grid gap-2 md:grid-cols-[1fr_auto]">
+                        <Input
+                          value={cyberLobbyUrlInput}
+                          onChange={(event) => setCyberLobbyUrlInput(event.target.value)}
+                          placeholder="Ссылка CyberShoke: https://cybershoke.net/ru/match/6816820"
+                          data-testid="input-cybershoke-lobby-url"
+                        />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={handleCyberLobbyUrlParse}
+                          disabled={!cyberLobbyUrlInput.trim()}
+                          data-testid="button-cybershoke-parse-url"
+                        >
+                          Взять ID из URL
+                        </Button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                          <input
+                            type="checkbox"
+                            checked={cyberAutoSyncEnabled}
+                            onChange={(event) => setCyberAutoSyncEnabled(event.target.checked)}
+                          />
+                          Автосинк этого матча
+                        </label>
+
+                        <Button
+                          size="sm"
+                          onClick={() => void handleCyberLobbyLinkSave()}
+                          disabled={isCyberLinking || !selectedCyberMatchId}
+                          data-testid="button-cybershoke-link-save"
+                        >
+                          {isCyberLinking ? "Сохраняю..." : "Сохранить привязку"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void handleCyberLobbyLinkClear()}
+                          disabled={isCyberLinking || !selectedCyberMatchId}
+                          data-testid="button-cybershoke-link-clear"
+                        >
+                          Снять привязку
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => void handleCyberShokeLinkedSync()}
+                          disabled={isCyberSyncing}
+                          data-testid="button-cybershoke-sync-linked"
+                        >
+                          {isCyberSyncing ? "Синхронизация..." : "Синхронизировать привязанные"}
+                        </Button>
+                      </div>
+
+                      {selectedCyberMatch && (
+                        <div className="rounded-md border border-border/60 bg-background/30 px-3 py-2 text-xs text-muted-foreground">
+                          Текущая привязка:{" "}
+                          {typeof selectedCyberMatch.externalLobbyId === "number" && selectedCyberMatch.externalLobbyId > 0
+                            ? `lobbyId ${selectedCyberMatch.externalLobbyId}`
+                            : "не задана"}{" "}
+                          · автосинк: {selectedCyberMatch.externalAutoSync === false ? "выкл" : "вкл"}
+                          {selectedCyberMatch.externalLastSyncAt
+                            ? ` · последний sync: ${formatDateTime(selectedCyberMatch.externalLastSyncAt)}`
+                            : ""}
+                        </div>
+                      )}
+
+                      {cyberSyncResult && (
+                        <div className="rounded-md border border-border/60 bg-background/30 px-3 py-2 text-xs text-muted-foreground">
+                          Обновлено: {cyberSyncResult.syncedMatches}; пропущено:{" "}
+                          {cyberSyncResult.skippedFinished + cyberSyncResult.skippedUnresolved}; ошибок: {cyberSyncResult.failed}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <h3 className="text-sm font-semibold">Резервные копии</h3>
+                      {backups.length === 0 ? (
+                        <p className="text-sm text-muted-foreground">Пока нет резервных копий</p>
+                      ) : (
+                        <div className="space-y-2 max-h-[180px] overflow-y-auto pr-1">
+                          {backups.map((backup) => (
+                            <div key={backup.id} className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background/40 px-3 py-2">
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium truncate">#{backup.id} - {backup.reason}</p>
+                                <p className="text-xs text-muted-foreground">{formatDateTime(backup.createdAt)}</p>
+                              </div>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  const allow = confirm(`Восстановить копию #${backup.id}? Текущее состояние будет перезаписано.`);
+                                  if (allow) {
+                                    void restoreBackup(backup.id);
+                                  }
+                                }}
+                              >
+                                Восстановить
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <h3 className="text-sm font-semibold">Журнал действий</h3>
+                      {auditLogs.length === 0 ? (
+                        <p className="text-sm text-muted-foreground">Пока нет записей</p>
+                      ) : (
+                        <div className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
+                          {auditLogs.slice(0, 20).map((log) => (
+                            <div key={log.id} className="rounded-md border border-border/60 bg-background/40 px-3 py-2">
+                              <p className="text-sm font-medium">{log.action} - {log.reason}</p>
+                              <p className="text-xs text-muted-foreground">{formatDateTime(log.createdAt)}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+            </div>
+
+            <div className="lg:col-span-2 bracket-scroll-shell overflow-x-auto pb-4">
+              <div className={`bracket-scroll-content min-w-[960px] xl:min-w-[1040px] rounded-2xl p-6 md:p-8 ${bracketContainerClass}`}>
+                <div className="mb-5 flex items-start justify-between gap-4">
+                  <h2 className="flex items-center gap-3 text-center font-display text-2xl font-bold tracking-widest text-primary">
+                    {isSwissMode ? "Швейцарский этап" : "Плей-офф"}
+                  </h2>
                 </div>
+
+                {isSwissMode ? (
+                  <div className="space-y-6">
+                    <Card className="border-violet-500/30 bg-gradient-to-br from-violet-500/12 via-background/80 to-emerald-500/12">
+                      <CardContent className="pt-5 space-y-4">
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                          <div className="rounded-xl border border-white/10 bg-background/45 px-3 py-2">
+                            <p className="text-[10px] uppercase tracking-[0.18em] text-muted-foreground">Раунд</p>
+                            <p className="font-display text-xl font-black">{tournamentMeta.currentSwissRound}/{swissRoundsTarget}</p>
+                          </div>
+                          <div className="rounded-xl border border-white/10 bg-background/45 px-3 py-2">
+                            <p className="text-[10px] uppercase tracking-[0.18em] text-muted-foreground">Команды</p>
+                            <p className="font-display text-xl font-black">{teams.length}</p>
+                          </div>
+                          <div className="rounded-xl border border-white/10 bg-background/45 px-3 py-2">
+                            <p className="text-[10px] uppercase tracking-[0.18em] text-muted-foreground">Матчи</p>
+                            <p className="font-display text-xl font-black">{swissMatches.length}</p>
+                          </div>
+                          <div className="rounded-xl border border-white/10 bg-background/45 px-3 py-2">
+                            <p className="text-[10px] uppercase tracking-[0.18em] text-muted-foreground">Статус</p>
+                            <p className="text-sm font-bold">{currentStageLabel}</p>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                            <span>Прогресс этапа</span>
+                            <span>{swissProgressPercent}%</span>
+                          </div>
+                          <div className="h-2.5 rounded-full bg-background/60 border border-white/10 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-violet-500 via-primary to-emerald-500 shadow-[0_0_18px_hsl(var(--primary)/0.45)]"
+                              style={{ width: `${swissProgressPercent}%` }}
+                            />
+                          </div>
+                        </div>
+                      </CardContent>
+                    </Card>
+
+                    <Card className="border-border/60 bg-background/40">
+                      <CardHeader className="pb-2">
+                        <CardTitle className="text-lg">Таблица швейцарки</CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        <Table className="rounded-xl overflow-hidden">
+                          <TableHeader>
+                            <TableRow className="bg-background/60">
+                              <TableHead className="w-14">#</TableHead>
+                              <TableHead>Команда</TableHead>
+                              <TableHead>Поб./Пор.</TableHead>
+                              <TableHead>Бухгольц</TableHead>
+                              <TableHead>Карт</TableHead>
+                              <TableHead>Разница</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {swissStandings.map((row, idx) => (
+                              <TableRow key={row.teamId} className="hover:bg-background/60">
+                                <TableCell>
+                                  <span className={`inline-flex items-center justify-center w-7 h-7 rounded-full text-xs font-black border ${
+                                    idx < 4 ? "border-primary/60 text-primary bg-primary/10" : "border-border text-muted-foreground"
+                                  }`}>
+                                    {idx + 1}
+                                  </span>
+                                </TableCell>
+                                <TableCell>
+                                  <div className="flex items-center gap-2">
+                                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: row.teamColor }} />
+                                    <span className="font-semibold">{row.teamName}</span>
+                                    {idx < 4 && <Badge className="text-[10px] bg-primary/15 text-primary border border-primary/30">TOP 4</Badge>}
+                                    {row.hadBye && <Badge variant="outline" className="text-[10px]">БАЙ</Badge>}
+                                  </div>
+                                </TableCell>
+                                <TableCell>{row.wins}-{row.losses}</TableCell>
+                                <TableCell>{row.buchholz}</TableCell>
+                                <TableCell>{row.mapWins}-{row.mapLosses}</TableCell>
+                                <TableCell>{row.mapDiff >= 0 ? `+${row.mapDiff}` : row.mapDiff}</TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </CardContent>
+                    </Card>
+
+                    <div className="space-y-4">
+                      {swissRounds.length === 0 ? (
+                        <Card className="border-border/60 bg-background/40">
+                          <CardContent className="py-8 text-center text-muted-foreground">
+                            Сначала запустите швейцарский этап
+                          </CardContent>
+                        </Card>
+                      ) : (
+                        <>
+                          <Card className="border-border/60 bg-background/35">
+                            <CardContent className="pt-4 pb-4 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="text-xs uppercase tracking-[0.15em] text-muted-foreground font-semibold">
+                                  Навигация по Swiss-раундам
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={activeSwissRoundIndex <= 0}
+                                    onClick={() => {
+                                      if (activeSwissRoundIndex <= 0) return;
+                                      setSwissRoundWithDirection(swissRounds[activeSwissRoundIndex - 1]);
+                                    }}
+                                  >
+                                    Назад
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={activeSwissRoundIndex < 0 || activeSwissRoundIndex >= swissRounds.length - 1}
+                                    onClick={() => {
+                                      if (activeSwissRoundIndex < 0 || activeSwissRoundIndex >= swissRounds.length - 1) return;
+                                      setSwissRoundWithDirection(swissRounds[activeSwissRoundIndex + 1]);
+                                    }}
+                                  >
+                                    Далее
+                                  </Button>
+                                </div>
+                              </div>
+
+                              <div className="swiss-round-switch">
+                                {swissRounds.map((round) => {
+                                  const isCurrent = round === activeSwissRound;
+                                  const isLiveRound = round === tournamentMeta.currentSwissRound;
+                                  return (
+                                    <button
+                                      key={round}
+                                      type="button"
+                                      className={`swiss-round-btn ${isCurrent ? "is-active" : ""} ${isLiveRound ? "is-live" : ""}`}
+                                      onClick={() => setSwissRoundWithDirection(round)}
+                                    >
+                                      Раунд {round}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </CardContent>
+                          </Card>
+
+                          <Card className="border-border/60 bg-background/35 ring-1 ring-primary/30 shadow-[0_0_24px_hsl(var(--primary)/0.2)]">
+                            <CardHeader className="pb-3">
+                              <div className="flex items-center justify-between">
+                                <CardTitle className="text-base uppercase tracking-wider">Раунд {activeSwissRound}</CardTitle>
+                                <Badge variant="outline">{formatMatchCount(activeSwissRoundMatches.length)}</Badge>
+                              </div>
+                            </CardHeader>
+                            <CardContent>
+                              <div key={activeSwissRound} className={`swiss-round-stage is-${swissRoundDirection}`}>
+                                {activeSwissRoundMatches.map((match) => (
+                                  <div key={match.id} className="swiss-match-shell rounded-xl border border-border/60 bg-background/30 p-2 space-y-2">
+                                    <div className="flex items-center justify-between px-1">
+                                      <div className="text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
+                                        Стол #{match.tableNo ?? match.matchIndex + 1}
+                                      </div>
+                                      <span className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground/80">
+                                        {match.isBye ? "Бай-матч" : "bo3"}
+                                      </span>
+                                    </div>
+                                    <MatchCard
+                                      match={match}
+                                      teams={teams}
+                                      bracketStyle={bracketUiVariant}
+                                      draftsRef={matchDraftsRef}
+                                      initDraft={initDraftFromMatch}
+                                      onUpdate={(updates) => updateMatchScore(match.id, updates)}
+                                      isAdmin={isAdmin}
+                                      isUser={isUser}
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            </CardContent>
+                          </Card>
+                        </>
+                      )}
+                    </div>
+
+                    {hasTop4PlayoffBracket && (
+                      <Card className="border-primary/35 bg-gradient-to-br from-primary/10 via-background/55 to-violet-500/10">
+                        <CardHeader className="pb-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <CardTitle className="text-lg uppercase tracking-wider">
+                              Плей-офф Top-4
+                            </CardTitle>
+                            <Badge className="bg-primary/20 text-primary border border-primary/35">
+                              Финальная сетка
+                            </Badge>
+                          </div>
+                        </CardHeader>
+                        <CardContent className="pt-1">
+                          {playoffBracketView}
+                        </CardContent>
+                      </Card>
+                    )}
+                  </div>
+                ) : (
+                  playoffBracketView
+                )}
               </div>
             </div>
           </div>
         </TabsContent>
 
-        <TabsContent value="pickban" className="space-y-6">
+        <TabsContent value="pickban" className="space-y-6 tab-content">
           {teams.length < 2 ? (
             <Card className="border-border bg-card/50">
               <CardContent className="py-8 text-center text-muted-foreground">
@@ -1267,7 +2828,7 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
           )}
         </TabsContent>
 
-        <TabsContent value="players" className="space-y-6">
+        <TabsContent value="players" className="space-y-6 tab-content">
           {selectedPlayerProfile ? (
             <PlayerProfile 
               profile={selectedPlayerProfile}
@@ -1282,11 +2843,11 @@ export default function Home({ isAdmin, isUser }: { isAdmin: boolean; isUser: bo
           )}
         </TabsContent>
 
-        <TabsContent value="stats" className="space-y-6">
+        <TabsContent value="stats" className="space-y-6 tab-content">
           <StatisticsView playerStats={aggregatePlayerStats()} />
         </TabsContent>
 
-        <TabsContent value="history" className="space-y-6">
+        <TabsContent value="history" className="space-y-6 tab-content">
           <MatchHistoryView matches={matches} teams={teams} />
         </TabsContent>
       </Tabs>
@@ -1671,12 +3232,13 @@ const PlayerStatsTable = memo(function PlayerStatsTable({
   );
 });
 
-const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, initDraft, isFinal = false, isAdmin, isUser }: { 
+const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, initDraft, isFinal = false, bracketStyle = "clean", isAdmin, isUser }: { 
   match: Match; teams: Team[]; onUpdate: (updates: Partial<Match>) => void;
   draftsRef: React.MutableRefObject<Record<string, MapResult[]>>;
   initDraft: (match: Match) => MapResult[];
-  isFinal?: boolean; isAdmin: boolean; isUser?: boolean;
+  isFinal?: boolean; bracketStyle?: BracketUiVariantId; isAdmin: boolean; isUser?: boolean;
 }) {
+  const { toast } = useToast();
   const teamA = teams.find(t => t.id === match.teamAId);
   const teamB = teams.find(t => t.id === match.teamBId);
   
@@ -1684,6 +3246,7 @@ const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, i
   const [isViewOpen, setIsViewOpen] = useState(false); // read-only просмотр для игрока
   const [activeMapIdx, setActiveMapIdx] = useState(0);
   const [selectedViewMapIdx, setSelectedViewMapIdx] = useState<number | null>(null);
+  const [cyberLobbyDraft, setCyberLobbyDraft] = useState("");
 
   const maps = match.maps && match.maps.length > 0 ? match.maps : [];
   const hasMaps = maps.length > 0;
@@ -1694,6 +3257,112 @@ const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, i
   };
 
   const [mapResults, setMapResults] = useState<MapResult[]>(readDraft);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setCyberLobbyDraft(
+      typeof match.externalLobbyId === "number" && match.externalLobbyId > 0
+        ? String(match.externalLobbyId)
+        : "",
+    );
+  }, [isOpen, match.externalLobbyId]);
+
+  const parseLobbyIdFromInput = useCallback((value: string): number | null => {
+    const raw = value.trim();
+    if (!raw) return null;
+
+    const direct = Number(raw);
+    if (Number.isInteger(direct) && direct > 0) return direct;
+
+    const parsePositiveInt = (candidate: string | null | undefined): number | null => {
+      if (!candidate) return null;
+      const parsed = Number(candidate);
+      if (!Number.isInteger(parsed) || parsed <= 0) return null;
+      return parsed;
+    };
+
+    try {
+      const url = new URL(raw.startsWith("http://") || raw.startsWith("https://") ? raw : `https://${raw}`);
+      const queryKeys = ["lobbyId", "lobby_id", "id_lobby", "matchId", "match_id", "id"];
+
+      for (const key of queryKeys) {
+        const parsed = parsePositiveInt(url.searchParams.get(key));
+        if (parsed) return parsed;
+      }
+
+      const pathMatches = url.pathname.match(/\d{4,}/g);
+      if (pathMatches && pathMatches.length > 0) {
+        const parsed = parsePositiveInt(pathMatches[pathMatches.length - 1]);
+        if (parsed) return parsed;
+      }
+    } catch {
+      // ignore parse errors and continue regex fallback
+    }
+
+    const fallback = raw.match(/(?:lobby(?:_|)id|id_lobby|match(?:es)?|lobby)[^\d]{0,6}(\d{4,})/i);
+    if (fallback?.[1]) {
+      const parsed = parsePositiveInt(fallback[1]);
+      if (parsed) return parsed;
+    }
+
+    const numericFragments = raw.match(/\d{4,}/g);
+    if (!numericFragments || numericFragments.length === 0) return null;
+    return parsePositiveInt(numericFragments[numericFragments.length - 1]);
+  }, []);
+
+  const handleExtractLobbyId = useCallback(() => {
+    const lobbyId = parseLobbyIdFromInput(cyberLobbyDraft);
+    if (!lobbyId) {
+      toast({
+        title: "Не удалось распознать lobbyId",
+        description: "Вставь ссылку CyberShoke или числовой ID лобби",
+        variant: "destructive",
+      });
+      return;
+    }
+    setCyberLobbyDraft(String(lobbyId));
+    toast({
+      title: "Lobby ID найден",
+      description: `ID: ${lobbyId}`,
+    });
+  }, [cyberLobbyDraft, parseLobbyIdFromInput, toast]);
+
+  const handleSaveLobbyLink = useCallback(() => {
+    const lobbyId = parseLobbyIdFromInput(cyberLobbyDraft);
+    if (!lobbyId) {
+      toast({
+        title: "Некорректный lobbyId",
+        description: "Нужен корректный ID лобби или ссылка CyberShoke",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    onUpdate({
+      externalProvider: "cybershoke",
+      externalLobbyId: lobbyId,
+      externalAutoSync: true,
+    });
+
+    setCyberLobbyDraft(String(lobbyId));
+    toast({
+      title: "Лобби привязано",
+      description: `Матч связан с lobbyId ${lobbyId}`,
+    });
+  }, [cyberLobbyDraft, onUpdate, parseLobbyIdFromInput, toast]);
+
+  const handleClearLobbyLink = useCallback(() => {
+    onUpdate({
+      externalProvider: undefined,
+      externalLobbyId: null,
+      externalAutoSync: false,
+    });
+    setCyberLobbyDraft("");
+    toast({
+      title: "Привязка удалена",
+      description: "Лобби больше не привязано к матчу",
+    });
+  }, [onUpdate, toast]);
 
   // При открытии — всегда читаем из ref (там самые свежие данные)
   useEffect(() => {
@@ -1824,13 +3493,15 @@ const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, i
   // Нужно ли показывать децайдер?
   const showDecider = (results: MapResult[]): boolean => {
     if (maps.length < 3) return false;
-    const { scoreA, scoreB } = calcFinalScore(results.slice(0, 2));
-    return scoreA !== 2 && scoreB !== 2; // не 2:0 и не 0:2
+    const mapsToWin = maps.length >= 5 ? 3 : 2;
+    const deciderIndex = maps.length - 1;
+    const { scoreA, scoreB } = calcFinalScore(results.slice(0, deciderIndex));
+    return scoreA < mapsToWin && scoreB < mapsToWin;
   };
 
   const handleSave = () => {
-    const visibleResults = hasMaps && maps.length === 3 && !showDecider(mapResults)
-      ? mapResults.slice(0, 2)
+    const visibleResults = hasMaps && maps.length >= 3 && !showDecider(mapResults)
+      ? mapResults.slice(0, maps.length - 1)
       : mapResults;
 
     const { scoreA, scoreB } = hasMaps ? calcFinalScore(visibleResults) : 
@@ -1849,12 +3520,24 @@ const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, i
   // Метки вкладок карт
   const getMapTabs = () => {
     if (!hasMaps) return [{ label: "Матч", idx: 0 }];
-    const tabs = [
-      { label: `Карта 1${maps[0] ? `: ${MAP_DISPLAY_NAMES[maps[0]] ?? maps[0]}` : ''}`, idx: 0 },
-      { label: `Карта 2${maps[1] ? `: ${MAP_DISPLAY_NAMES[maps[1]] ?? maps[1]}` : ''}`, idx: 1 },
-    ];
-    if (maps[2] && showDecider(mapResults)) {
-      tabs.push({ label: `Децайдер: ${MAP_DISPLAY_NAMES[maps[2]] ?? maps[2]}`, idx: 2 });
+    if (maps.length < 3) {
+      return maps.map((map, idx) => ({
+        label: `Карта ${idx + 1}${map ? `: ${MAP_DISPLAY_NAMES[map] ?? map}` : ""}`,
+        idx,
+      }));
+    }
+
+    const deciderIndex = maps.length - 1;
+    const tabs = Array.from({ length: deciderIndex }, (_, idx) => ({
+      label: `Карта ${idx + 1}${maps[idx] ? `: ${MAP_DISPLAY_NAMES[maps[idx]] ?? maps[idx]}` : ""}`,
+      idx,
+    }));
+
+    if (maps[deciderIndex] && showDecider(mapResults)) {
+      tabs.push({
+        label: `Децайдер: ${MAP_DISPLAY_NAMES[maps[deciderIndex]] ?? maps[deciderIndex]}`,
+        idx: deciderIndex,
+      });
     }
     return tabs;
   };
@@ -1897,8 +3580,69 @@ const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, i
   const isMatchDone = !!match.winnerId;
   const hasViewData = isMatchDone && (match.mapResults?.length || match.scoreA || match.scoreB);
   const canUserView = isUser && !isAdmin && isMatchDone && hasViewData;
+  const bracketCardClass =
+    bracketStyle === "neon"
+      ? "bracket-match-card bracket-match-card-neon"
+      : bracketStyle === "broadcast"
+        ? "bracket-match-card bracket-match-card-broadcast"
+        : "bracket-match-card bracket-match-card-clean";
+  const bracketRowClass =
+    bracketStyle === "neon"
+      ? "bracket-team-row bracket-team-row-neon"
+      : bracketStyle === "broadcast"
+        ? "bracket-team-row bracket-team-row-broadcast"
+        : "bracket-team-row bracket-team-row-clean";
+  const isSwissMatch = match.stage === "swiss";
+  const roundNo = match.swissRound ?? match.round;
+  const matchRoundBadge = isSwissMatch ? `Р${roundNo}` : roundNo === 1 ? "1/4" : roundNo === 2 ? "1/2" : roundNo === 3 ? "ФИНАЛ" : `Р${roundNo}`;
+  const matchStatus = match.winnerId
+    ? { label: "Завершен", tone: "done" as const }
+    : !teamA || !teamB
+      ? { label: "Ожидание", tone: "pending" as const }
+      : hasMaps
+        ? { label: "Карты выбраны", tone: "live" as const }
+        : { label: "Ожидание вето", tone: "ready" as const };
+  const mapProgressLabel = hasMaps ? `Карты ${match.mapResults?.length ?? 0}/${maps.length}` : "BO1";
+  const winnerTeamName = match.winnerId === teamA?.id ? teamA?.name : match.winnerId === teamB?.id ? teamB?.name : null;
+  const cardMetaLabel = winnerTeamName ? `Победитель: ${winnerTeamName}` : isAdmin ? "Нажми для ввода" : "Ожидание результата";
+  const isByeMatch = !!match.isBye && !!match.byeTeamId;
+  const byeTeam = match.byeTeamId ? teams.find((team) => team.id === match.byeTeamId) : undefined;
 
   const viewMVP = canUserView ? calcViewMVP() : null;
+
+  if (isByeMatch && byeTeam) {
+    return (
+      <div className={`relative group bracket-match bracket-match-${bracketStyle}`}>
+        <div className={`h-full border flex flex-col rounded-lg overflow-hidden shadow-lg transition-all ${bracketCardClass} border-emerald-500/40 bg-emerald-500/10`}>
+          <div className="bracket-match-head">
+            <span className="bracket-match-round">{matchRoundBadge}</span>
+            <span className="bracket-match-status is-done">Авто-победа</span>
+          </div>
+          <div className={`p-3 flex items-center justify-between border-b border-emerald-500/20 bracket-team-row-block ${bracketRowClass}`}>
+            <div className="flex items-center gap-2 overflow-hidden min-w-0">
+              <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: byeTeam.color }} />
+              <span className="bracket-team-name font-semibold truncate" style={{ color: byeTeam.color }}>
+                {byeTeam.name}
+              </span>
+              <Trophy className="w-3 h-3 text-yellow-500 flex-shrink-0" />
+            </div>
+            <span className="bracket-team-score">1</span>
+          </div>
+          <div className={`p-3 flex items-center justify-between bracket-team-row-block ${bracketRowClass} opacity-70`}>
+            <div className="flex items-center gap-2 overflow-hidden min-w-0">
+              <div className="w-2 h-2 rounded-full flex-shrink-0 bg-muted-foreground/40" />
+              <span className="bracket-team-name font-semibold truncate text-muted-foreground">Бай</span>
+            </div>
+            <span className="bracket-team-score">0</span>
+          </div>
+          <div className="bracket-match-foot">
+            <span>Раунд пропуска</span>
+            <span>Команда проходит дальше</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // ── Read-Only View Dialog (для игрока) ───────────────────────────────
   const ReadOnlyViewDialog = () => {
@@ -1907,7 +3651,7 @@ const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, i
     const isWinA = match.winnerId === match.teamAId;
     const isWinB = match.winnerId === match.teamBId;
     const winTeam = isWinA ? teamA : isWinB ? teamB : null;
-    const isFinalMatch = match.round === 3;
+    const isFinalMatch = !isSwissMatch && roundNo === 3;
 
     return (
       <>
@@ -1944,7 +3688,7 @@ const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, i
                     <div className="flex items-center gap-2 mb-2">
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border uppercase tracking-wider
                         ${isFinalMatch ? 'border-yellow-500/40 text-yellow-500 bg-yellow-500/10' : 'border-primary/30 text-primary bg-primary/10'}`}>
-                        {isFinalMatch ? '🏆 Финал' : match.round === 2 ? 'Полуфинал' : 'Четвертьфинал'}
+                        {isFinalMatch ? '🏆 Финал' : formatRoundLabel(match)}
                       </span>
                       {winTeam && (
                         <span className="text-[10px] font-bold text-yellow-500 flex items-center gap-1">
@@ -2002,7 +3746,7 @@ const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, i
                       {match.mapResults!.map((mr, idx) => {
                         const wA = mr.scoreA > mr.scoreB, wB = mr.scoreB > mr.scoreA;
                         const mapWinner = wA ? teamA : wB ? teamB : null;
-                        const isDecider = idx === match.mapResults!.length - 1 && match.mapResults!.length === 3;
+                        const isDecider = maps.length >= 3 && match.mapResults!.length === maps.length && idx === match.mapResults!.length - 1;
                         const isSel = selectedViewMapIdx === idx;
                         const emoji = MAP_EMOJI_CARD[mr.map] ?? '🗺️';
                         const mapName = MAP_DISPLAY_NAMES[mr.map] ?? mr.map ?? `G${idx + 1}`;
@@ -2043,7 +3787,7 @@ const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, i
                       if (!mr) return null;
                       const wA = mr.scoreA > mr.scoreB, wB = mr.scoreB > mr.scoreA;
                       const mapWinner = wA ? teamA : wB ? teamB : null;
-                      const isDecider = selectedViewMapIdx === match.mapResults!.length - 1 && match.mapResults!.length === 3;
+                      const isDecider = maps.length >= 3 && match.mapResults!.length === maps.length && selectedViewMapIdx === match.mapResults!.length - 1;
                       return (
                         <div className="rounded-2xl border overflow-hidden"
                           style={{ borderColor: mapWinner ? `${mapWinner.color}25` : 'hsl(var(--border))' }}>
@@ -2195,32 +3939,48 @@ const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, i
   };
 
   return (
-    <div className="relative group">
-      <div className={`bg-background border flex flex-col rounded-lg overflow-hidden shadow-lg transition-all
+    <div className={`relative group bracket-match bracket-match-${bracketStyle} ${isFinal ? "bracket-match-final" : ""}`}>
+      <div className={`h-full bg-background border flex flex-col rounded-lg overflow-hidden shadow-lg transition-all ${bracketCardClass}
         ${match.winnerId ? 'border-primary/50 shadow-primary/10' : 'border-border'}`}>
-        
-        <div className={`p-3 flex items-center justify-between border-b border-border/50
-          ${match.winnerId === teamA?.id ? 'bg-primary/10' : ''}`}>
-          <div className="flex items-center gap-2 overflow-hidden">
+
+        <div className="bracket-match-head">
+          <span className="bracket-match-round">{matchRoundBadge}</span>
+          <span className={`bracket-match-status is-${matchStatus.tone}`}>{matchStatus.label}</span>
+        </div>
+
+        <div
+          className={`p-3 flex items-center justify-between border-b border-border/50 bracket-team-row-block ${bracketRowClass}
+          ${match.winnerId === teamA?.id ? 'bg-primary/10' : ''}`}
+          style={{ ["--team-accent" as any]: teamA?.color ?? "hsl(var(--border))" }}
+        >
+          <div className="flex items-center gap-2 overflow-hidden min-w-0">
             {teamA && <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: teamA.color }}></div>}
-            <span className={`font-semibold truncate ${!teamA ? 'text-muted-foreground italic' : ''}`}>
-              {teamA ? teamA.name : 'TBD'}
+            <span className={`bracket-team-name font-semibold truncate ${!teamA ? 'text-muted-foreground italic' : ''}`}>
+              {teamA ? teamA.name : 'Ожидание'}
             </span>
             {match.winnerId === teamA?.id && <Trophy className="w-3 h-3 text-yellow-500 flex-shrink-0" />}
           </div>
-          <span className="font-display font-bold text-lg w-6 text-center">{match.scoreA}</span>
+          <span className="bracket-team-score">{match.scoreA}</span>
         </div>
 
-        <div className={`p-3 flex items-center justify-between
-          ${match.winnerId === teamB?.id ? 'bg-primary/10' : ''}`}>
-          <div className="flex items-center gap-2 overflow-hidden">
+        <div
+          className={`p-3 flex items-center justify-between bracket-team-row-block ${bracketRowClass}
+          ${match.winnerId === teamB?.id ? 'bg-primary/10' : ''}`}
+          style={{ ["--team-accent" as any]: teamB?.color ?? "hsl(var(--border))" }}
+        >
+          <div className="flex items-center gap-2 overflow-hidden min-w-0">
             {teamB && <div className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: teamB.color }}></div>}
-            <span className={`font-semibold truncate ${!teamB ? 'text-muted-foreground italic' : ''}`}>
-              {teamB ? teamB.name : 'TBD'}
+            <span className={`bracket-team-name font-semibold truncate ${!teamB ? 'text-muted-foreground italic' : ''}`}>
+              {teamB ? teamB.name : 'Ожидание'}
             </span>
             {match.winnerId === teamB?.id && <Trophy className="w-3 h-3 text-yellow-500 flex-shrink-0" />}
           </div>
-          <span className="font-display font-bold text-lg w-6 text-center">{match.scoreB}</span>
+          <span className="bracket-team-score">{match.scoreB}</span>
+        </div>
+
+        <div className="bracket-match-foot">
+          <span>{mapProgressLabel}</span>
+          <span>{cardMetaLabel}</span>
         </div>
 
         {(teamA && teamB) && isAdmin && (
@@ -2244,14 +4004,14 @@ const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, i
                       <div className="text-center">
                         <div className="text-xs text-muted-foreground mb-1" style={{ color: teamA.color }}>{teamA.name}</div>
                         <div className="text-4xl font-display font-bold text-primary">
-                          {calcFinalScore(showDecider(mapResults) ? mapResults : mapResults.slice(0, maps.length === 3 && !showDecider(mapResults) ? 2 : undefined)).scoreA}
+                          {calcFinalScore(showDecider(mapResults) ? mapResults : mapResults.slice(0, maps.length >= 3 ? maps.length - 1 : undefined)).scoreA}
                         </div>
                       </div>
                       <div className="text-2xl text-muted-foreground font-bold">:</div>
                       <div className="text-center">
                         <div className="text-xs text-muted-foreground mb-1" style={{ color: teamB.color }}>{teamB.name}</div>
                         <div className="text-4xl font-display font-bold text-primary">
-                          {calcFinalScore(showDecider(mapResults) ? mapResults : mapResults.slice(0, maps.length === 3 && !showDecider(mapResults) ? 2 : undefined)).scoreB}
+                          {calcFinalScore(showDecider(mapResults) ? mapResults : mapResults.slice(0, maps.length >= 3 ? maps.length - 1 : undefined)).scoreB}
                         </div>
                       </div>
                       <div className="text-xs text-muted-foreground ml-2">авто</div>
@@ -2265,6 +4025,54 @@ const MatchCard = memo(function MatchCard({ match, teams, onUpdate, draftsRef, i
                         min={0} max={13} label={teamB?.name} color={teamB?.color} />
                     </div>
                   )}
+
+                  <div className="rounded-lg border border-border/60 bg-background/40 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                        CyberShoke (для этой карты/матча)
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        Текущая привязка:{" "}
+                        {typeof match.externalLobbyId === "number" && match.externalLobbyId > 0
+                          ? `lobbyId ${match.externalLobbyId}`
+                          : "не задана"}
+                      </p>
+                    </div>
+                    <div className="grid gap-2 md:grid-cols-[1fr_auto_auto_auto]">
+                      <Input
+                        value={cyberLobbyDraft}
+                        onChange={(event) => setCyberLobbyDraft(event.target.value)}
+                        placeholder="Вставь ссылку CyberShoke или lobbyId"
+                        data-testid={`input-match-lobby-${match.id}`}
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={handleExtractLobbyId}
+                        disabled={!cyberLobbyDraft.trim()}
+                        data-testid={`button-match-lobby-parse-${match.id}`}
+                      >
+                        ID из URL
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={handleSaveLobbyLink}
+                        disabled={!cyberLobbyDraft.trim()}
+                        data-testid={`button-match-lobby-save-${match.id}`}
+                      >
+                        Привязать
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={handleClearLobbyLink}
+                        disabled={!match.externalLobbyId}
+                        data-testid={`button-match-lobby-clear-${match.id}`}
+                      >
+                        Снять
+                      </Button>
+                    </div>
+                  </div>
 
                   {/* Вкладки карт */}
                   {hasMaps && (
@@ -2381,11 +4189,6 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
     "de_mirage_wingman": "MIRAGE", "de_anubis_wingman": "ANUBIS",
     "de_overpass": "OVERPASS", "de_lake": "LAKE"
   };
-  const MAP_EMOJI: Record<string, string> = {
-    "de_nuke": "☢️", "de_inferno": "🔥", "de_dust2_wingman": "🏜️",
-    "de_mirage_wingman": "🕌", "de_anubis_wingman": "⚱️",
-    "de_overpass": "🌉", "de_lake": "🌊"
-  };
 
   const calcPlayerTotal = (playerId: string, mapResults: MapResult[] | undefined, fallbackStats: MatchStats) => {
     if (mapResults && mapResults.length > 0) {
@@ -2456,8 +4259,8 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
         </span>
       </div>
 
-      {/* Сетка 2 колонки на десктопе */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+      {/* Сетка истории */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-3 items-start">
         {filteredMatches.map(match => {
           const teamA = teams.find(t => t.id === match.teamAId);
           const teamB = teams.find(t => t.id === match.teamBId);
@@ -2472,12 +4275,13 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
             ? match.mapResults!.some(mr => Object.keys(mr.stats).length > 0)
             : Object.keys(match.stats || {}).length > 0;
           const isFinal = match.round === 3;
+          const winnerName = isWinA ? teamA.name : isWinB ? teamB.name : "—";
 
           return (
             <div
               key={match.id}
-              className={`rounded-2xl border overflow-hidden transition-all duration-200 bg-card
-                ${isExpanded ? 'border-primary/40 shadow-xl shadow-primary/5 lg:col-span-2' : 'border-border hover:border-border/60 hover:shadow-lg hover:shadow-black/10'}
+              className={`history-match-card rounded-xl border overflow-hidden transition-all duration-200 bg-card
+                ${isExpanded ? 'is-expanded border-primary/45 shadow-lg shadow-primary/10 lg:col-span-2 2xl:col-span-2' : 'is-collapsed border-border/80 hover:border-primary/35 hover:shadow-md hover:shadow-black/20'}
                 ${isFinal ? 'ring-1 ring-yellow-500/20' : ''}`}
             >
               {/* Полоски цветов команд вверху */}
@@ -2491,38 +4295,50 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
 
               {/* Кликабельная шапка */}
               <button
-                className="w-full text-left px-5 py-4 group"
+                className={`history-match-toggle w-full text-left px-4 py-3 group ${isExpanded ? "is-expanded" : ""}`}
                 onClick={() => { setExpandedMatch(isExpanded ? null : match.id); setSelectedMapKey(null); }}
               >
                 {/* Бейдж раунда + количество карт */}
-                <div className="flex items-center gap-2 mb-4">
-                  <span className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full border
+                <div className="flex items-center gap-2 mb-2.5">
+                  <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border
                     ${isFinal
                       ? 'border-yellow-500/40 text-yellow-500 bg-yellow-500/10'
                       : 'border-primary/30 text-primary bg-primary/8'}`}>
-                    {isFinal && '🏆 '}{roundFull[match.round] ?? `Раунд ${match.round}`}
+                    {isFinal ? "ФИНАЛ" : (roundFull[match.round] ?? `Раунд ${match.round}`)}
                   </span>
+                  <span className="text-[10px] text-muted-foreground">Победитель: <span className="font-semibold text-foreground">{winnerName}</span></span>
                   {hasMapResults && (
-                    <span className="text-xs text-muted-foreground">
+                    <span className="text-[10px] text-muted-foreground ml-auto inline-flex items-center gap-1">
                       {match.mapResults!.map((mr, i) => {
-                        const e = MAP_EMOJI[mr.map] ?? '🗺️';
-                        return <span key={i} title={MAP_NAMES_DISPLAY[mr.map] ?? mr.map}>{e}</span>;
+                        const mapName = MAP_NAMES_DISPLAY[mr.map] ?? mr.map ?? `MAP ${i + 1}`;
+                        return (
+                          <span
+                            key={i}
+                            title={mapName}
+                            className="inline-flex items-center rounded-md border border-border/65 bg-background/45 px-1.5 py-0.5 font-medium tracking-wide"
+                          >
+                            {mapName}
+                          </span>
+                        );
                       })}
                     </span>
                   )}
-                  <span className="ml-auto text-muted-foreground/40 text-xs group-hover:text-muted-foreground/70 transition-colors">
+                  {!hasMapResults && (
+                    <span className="ml-auto text-[10px] text-muted-foreground">{isFinal ? "BO5" : "BO3"}</span>
+                  )}
+                  <span className={`history-caret text-muted-foreground/40 text-[10px] group-hover:text-muted-foreground/70 transition-colors ${isExpanded ? "is-open" : ""}`}>
                     {isExpanded ? '▲' : '▼'}
                   </span>
                 </div>
 
                 {/* Крупный счёт по центру */}
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-3">
                   {/* Команда A */}
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2">
                       <div className="w-3.5 h-3.5 rounded-full flex-shrink-0 ring-2 ring-background"
                         style={{ backgroundColor: teamA.color }} />
-                      <span className={`font-bold text-sm md:text-base truncate transition-colors
+                      <span className={`font-semibold text-sm truncate transition-colors
                         ${isWinA ? 'text-foreground' : 'text-muted-foreground/60'}`}
                         style={isWinA ? { color: teamA.color } : undefined}>
                         {teamA.name}
@@ -2533,12 +4349,12 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
 
                   {/* Счёт */}
                   <div className="flex items-center gap-2 flex-shrink-0 select-none">
-                    <span className={`font-display font-black text-5xl tabular-nums leading-none transition-colors
+                    <span className={`font-display font-black text-4xl tabular-nums leading-none transition-colors
                       ${isWinA ? 'text-foreground' : 'text-muted-foreground/30'}`}>
                       {match.scoreA}
                     </span>
                     <span className="text-muted-foreground/30 font-bold text-2xl">:</span>
-                    <span className={`font-display font-black text-5xl tabular-nums leading-none transition-colors
+                    <span className={`font-display font-black text-4xl tabular-nums leading-none transition-colors
                       ${isWinB ? 'text-foreground' : 'text-muted-foreground/30'}`}>
                       {match.scoreB}
                     </span>
@@ -2548,7 +4364,7 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
                   <div className="flex-1 min-w-0 text-right">
                     <div className="flex items-center gap-2 justify-end">
                       {isWinB && <Trophy className="w-4 h-4 text-yellow-500 flex-shrink-0" />}
-                      <span className={`font-bold text-sm md:text-base truncate transition-colors
+                      <span className={`font-semibold text-sm truncate transition-colors
                         ${isWinB ? 'text-foreground' : 'text-muted-foreground/60'}`}
                         style={isWinB ? { color: teamB.color } : undefined}>
                         {teamB.name}
@@ -2561,8 +4377,8 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
 
                 {/* MVP превью (когда свёрнут) */}
                 {mvp && !isExpanded && (
-                  <div className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <span>⭐</span>
+                  <div className="mt-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span className="uppercase tracking-wide">MVP</span>
                     <span className="font-semibold" style={{ color: mvp.team.color }}>{mvp.player.name}</span>
                     <span className="font-display text-primary ml-1">
                       {mvp.kills}K / {mvp.deaths}D
@@ -2576,13 +4392,13 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
 
               {/* Развёрнутый блок */}
               {isExpanded && (
-                <div className="border-t border-border/40 bg-background/20 px-5 pb-5 pt-4 space-y-5">
+                <div className="history-expand-panel border-t border-border/40 bg-background/20 px-4 pb-4 pt-3 space-y-4">
 
                   {/* MVP карточка */}
                   {mvp && (
-                    <div className="flex items-center gap-4 p-4 rounded-2xl border"
+                    <div className="flex items-center gap-4 p-3 rounded-xl border"
                       style={{ borderColor: `${mvp.team.color}25`, background: `${mvp.team.color}08` }}>
-                      <div className="text-3xl leading-none">⭐</div>
+                      <div className="text-2xl leading-none">★</div>
                       <div className="flex-1 min-w-0">
                         <div className="text-[10px] text-muted-foreground uppercase tracking-[0.15em] font-bold mb-1">MVP матча</div>
                         <div className="flex items-center gap-2 flex-wrap">
@@ -2593,9 +4409,9 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
                           <span className="text-xs text-muted-foreground">· {mvp.team.name}</span>
                         </div>
                       </div>
-                      <div className="text-right flex-shrink-0 space-y-0.5">
-                        <div className="font-display font-bold text-sm text-green-400">🔫 {mvp.kills}</div>
-                        <div className="font-display font-bold text-sm text-red-400">💀 {mvp.deaths}</div>
+                        <div className="text-right flex-shrink-0 space-y-0.5">
+                        <div className="font-display font-bold text-sm text-green-400">K {mvp.kills}</div>
+                        <div className="font-display font-bold text-sm text-red-400">D {mvp.deaths}</div>
                         <div className={`font-display font-black text-sm ${kdColor(mvp.kills, mvp.deaths)}`}>
                           {mvp.deaths === 0 ? mvp.kills : (mvp.kills / mvp.deaths).toFixed(2)} K/D
                         </div>
@@ -2612,17 +4428,17 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
                         {match.mapResults!.map((mr, idx) => {
                           const wA = mr.scoreA > mr.scoreB, wB = mr.scoreB > mr.scoreA;
                           const winner = wA ? teamA : wB ? teamB : null;
-                          const isDecider = idx === match.mapResults!.length - 1 && match.mapResults!.length === 3;
+                          const plannedMapsCount = match.maps?.length ?? 0;
+                          const isDecider = plannedMapsCount >= 3 && match.mapResults!.length === plannedMapsCount && idx === match.mapResults!.length - 1;
                           const mapKey = `${match.id}:${idx}`;
                           const isSel = selectedMapKey === mapKey;
-                          const emoji = MAP_EMOJI[mr.map] ?? '🗺️';
                           const name = MAP_NAMES_DISPLAY[mr.map] ?? mr.map ?? `G${idx + 1}`;
 
                           return (
                             <button
                               key={idx}
                               onClick={() => setSelectedMapKey(isSel ? null : mapKey)}
-                              className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-xs font-semibold
+                              className="flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold
                                 transition-all duration-150 hover:scale-[1.02] active:scale-[0.98]"
                               style={{
                                 borderColor: isSel
@@ -2634,7 +4450,6 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
                                 boxShadow: isSel ? `0 2px 12px ${winner ? winner.color : 'hsl(var(--primary))'}20` : undefined,
                               }}
                             >
-                              <span className="text-lg leading-none">{emoji}</span>
                               <div className="text-left leading-tight">
                                 <div className={`font-display font-black tracking-wide text-xs ${isSel ? 'text-foreground' : 'text-muted-foreground'}`}>
                                   {name}
@@ -2664,19 +4479,18 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
                         if (!mr) return null;
                         const wA = mr.scoreA > mr.scoreB, wB = mr.scoreB > mr.scoreA;
                         const winner = wA ? teamA : wB ? teamB : null;
-                        const emoji = MAP_EMOJI[mr.map] ?? '🗺️';
                         const name = MAP_NAMES_DISPLAY[mr.map] ?? mr.map ?? `Карта ${mapIdx + 1}`;
-                        const isDecider = mapIdx === match.mapResults!.length - 1 && match.mapResults!.length === 3;
+                        const plannedMapsCount = match.maps?.length ?? 0;
+                        const isDecider = plannedMapsCount >= 3 && match.mapResults!.length === plannedMapsCount && mapIdx === match.mapResults!.length - 1;
 
                         return (
-                          <div className="rounded-2xl border overflow-hidden"
+                          <div className="rounded-xl border overflow-hidden"
                             style={{ borderColor: winner ? `${winner.color}25` : 'hsl(var(--border))' }}>
 
                             {/* Заголовок карты */}
                             <div className="flex items-center justify-between px-4 py-3 border-b border-border/40"
                               style={{ background: winner ? `${winner.color}08` : 'hsl(var(--background)/0.4)' }}>
                               <div className="flex items-center gap-3">
-                                <span className="text-2xl leading-none">{emoji}</span>
                                 <div>
                                   <div className="font-display font-black tracking-wide text-sm">{name}</div>
                                   <div className="text-[10px] text-muted-foreground uppercase tracking-wide mt-0.5">
@@ -2718,14 +4532,14 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
                                           const kd = s.deaths === 0 ? s.kills : (s.kills / s.deaths).toFixed(2);
                                           return (
                                             <div key={p.id}
-                                              className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-background/50 hover:bg-background/80 transition-colors">
+                                              className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-background/50 hover:bg-background/80 transition-colors">
                                               <div className="flex items-center gap-2 text-sm">
                                                 {p.isCaptain && <Crown className="w-3 h-3 text-yellow-500" />}
                                                 <span className="text-muted-foreground font-medium">{p.name}</span>
                                               </div>
                                               <div className="flex items-center gap-3 font-display font-bold text-xs tabular-nums">
-                                                <span className="text-green-400">🔫{s.kills}</span>
-                                                <span className="text-red-400">💀{s.deaths}</span>
+                                                <span className="text-green-400">K{s.kills}</span>
+                                                <span className="text-red-400">D{s.deaths}</span>
                                                 <span className={`font-black text-sm min-w-[34px] text-right ${kdColor(s.kills, s.deaths)}`}>
                                                   {kd}
                                                 </span>
@@ -2753,14 +4567,14 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
                   {hasAnyStats && (
                     <div className="space-y-2">
                       <p className="text-[10px] font-black uppercase tracking-[0.15em] text-muted-foreground">Итог матча</p>
-                      <div className="rounded-2xl border border-border/60 overflow-hidden bg-card/50">
+                      <div className="rounded-xl border border-border/60 overflow-hidden bg-card/50">
                         <table className="w-full text-sm">
                           <thead>
                             <tr className="border-b border-border/40 bg-background/30">
                               <th className="py-2.5 px-4 text-left text-xs font-bold text-muted-foreground">Игрок</th>
                               <th className="py-2.5 px-2 text-left text-xs font-bold text-muted-foreground hidden sm:table-cell">Команда</th>
-                              <th className="py-2.5 px-3 text-center text-sm">🔫</th>
-                              <th className="py-2.5 px-3 text-center text-sm">💀</th>
+                              <th className="py-2.5 px-3 text-center text-xs font-bold text-muted-foreground">K</th>
+                              <th className="py-2.5 px-3 text-center text-xs font-bold text-muted-foreground">D</th>
                               <th className="py-2.5 px-4 text-center text-xs font-bold text-muted-foreground">K/D</th>
                             </tr>
                           </thead>
@@ -2824,3 +4638,4 @@ function MatchHistoryView({ matches, teams }: { matches: Match[]; teams: Team[] 
     </div>
   );
 }
+

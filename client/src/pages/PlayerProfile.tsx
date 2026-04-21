@@ -1,6 +1,7 @@
-import { Button } from "@/components/ui/button";
+﻿import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ArrowLeft, Trophy } from "lucide-react";
+import { ArrowLeft, Trophy, Crown, Target, Swords, Gauge } from "lucide-react";
 
 type PlayerProfile = {
   playerId: string;
@@ -13,80 +14,89 @@ type PlayerProfile = {
   kd: number;
   matchesPlayed: number;
   achievements: string[];
+  isCaptain?: boolean;
 };
 
-export default function PlayerProfile({ 
-  profile, 
-  onBack 
-}: { 
+const achievementsMap: Record<string, { icon: string; desc: string }> = {
+  "Дебют": { icon: "👤", desc: "Сыгран хотя бы один матч" },
+  "Стабильный": { icon: "🧩", desc: "Хорошая игровая дистанция" },
+  "Фрагер": { icon: "🎯", desc: "Высокий объем фрагов" },
+  "Точность": { icon: "⚡", desc: "Уверенный K/D" },
+  "Капитан": { icon: "👑", desc: "Ведет команду" },
+};
+
+export default function PlayerProfile({
+  profile,
+  onBack,
+}: {
   profile: PlayerProfile | null;
   onBack: () => void;
 }) {
   if (!profile) return null;
 
-  // Словарь достижений
-  const achievementsMap: Record<string, { icon: string; desc: string }> = {
-    "Участник": { icon: "👤", desc: "Сыграно 5+ матчей" },
-    "Снайпер": { icon: "🎯", desc: "50+ убийств" },
-    "Ветеран": { icon: "🏅", desc: "Сыграно 10+ матчей" },
-    "Лучший": { icon: "⭐", desc: "K/D выше 3" },
-    "Профи": { icon: "🔥", desc: "K/D выше 2" }
-  };
+  const avgKills = profile.matchesPlayed > 0 ? profile.totalKills / profile.matchesPlayed : 0;
+  const avgDeaths = profile.matchesPlayed > 0 ? profile.totalDeaths / profile.matchesPlayed : 0;
+  const killShare = profile.totalKills + profile.totalDeaths > 0
+    ? (profile.totalKills / (profile.totalKills + profile.totalDeaths)) * 100
+    : 0;
+  const kdNormalized = Math.min(100, Math.round((profile.kd / 2.5) * 100));
 
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-right-1/2 duration-300">
-      {/* Кнопка назад */}
       <Button variant="ghost" size="sm" onClick={onBack} className="gap-2">
-        <ArrowLeft className="w-4 h-4" /> Назад к списку
+        <ArrowLeft className="w-4 h-4" /> Назад к игрокам
       </Button>
 
-      {/* Шапка профиля */}
-      <Card className="border-primary/30 bg-gradient-to-r from-background to-background via-primary/5">
-        <CardContent className="pt-8">
-          <div className="flex flex-col md:flex-row gap-8 items-start">
-            {/* Аватар */}
-            <div 
-              className="w-32 h-32 rounded-lg flex items-center justify-center text-6xl font-display font-bold flex-shrink-0"
-              style={{ backgroundColor: profile.teamColor + '40', color: profile.teamColor }}
-            >
-              {profile.playerName[0]?.toUpperCase()}
+      <Card className="profile-hero-card border-border">
+        <CardContent className="pt-7">
+          <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
+            <div className="flex items-start gap-4 min-w-0">
+              <div
+                className="profile-avatar-frame h-20 w-20 rounded-2xl flex items-center justify-center text-4xl font-display font-black shrink-0"
+                style={{ backgroundColor: `${profile.teamColor}26`, color: profile.teamColor }}
+              >
+                {profile.playerName[0]?.toUpperCase()}
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h1 className="truncate text-3xl font-display font-black tracking-wide">{profile.playerName}</h1>
+                  {profile.isCaptain && (
+                    <Badge variant="outline" className="gap-1 text-yellow-500 border-yellow-500/35 bg-yellow-500/10">
+                      <Crown className="h-3.5 w-3.5" /> Капитан
+                    </Badge>
+                  )}
+                </div>
+                <p className="mt-1 text-sm text-muted-foreground flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: profile.teamColor }} />
+                  {profile.teamName}
+                </p>
+              </div>
             </div>
 
-            {/* Информация */}
-            <div className="flex-1">
-              <h1 className="text-4xl font-display font-bold mb-2">{profile.playerName}</h1>
-              <div className="flex items-center gap-3 mb-6">
-                <div className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: profile.teamColor }}></div>
-                <span className="text-xl text-muted-foreground">{profile.teamName}</span>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="profile-metric-card">
+                <div className="label">K/D</div>
+                <div className="value text-primary">{profile.kd}</div>
               </div>
-
-              {/* Основная статистика */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <div>
-                  <div className="text-3xl font-display font-bold text-primary">{profile.kd}</div>
-                  <div className="text-sm text-muted-foreground">K/D Ratio</div>
-                </div>
-                <div>
-                  <div className="text-3xl font-display font-bold">{profile.totalKills}</div>
-                  <div className="text-sm text-muted-foreground">Убийства</div>
-                </div>
-                <div>
-                  <div className="text-3xl font-display font-bold">{profile.totalDeaths}</div>
-                  <div className="text-sm text-muted-foreground">Смерти</div>
-                </div>
-                <div>
-                  <div className="text-3xl font-display font-bold">{profile.matchesPlayed}</div>
-                  <div className="text-sm text-muted-foreground">Матчей</div>
-                </div>
+              <div className="profile-metric-card">
+                <div className="label">Убийства</div>
+                <div className="value">{profile.totalKills}</div>
+              </div>
+              <div className="profile-metric-card">
+                <div className="label">Смерти</div>
+                <div className="value">{profile.totalDeaths}</div>
+              </div>
+              <div className="profile-metric-card">
+                <div className="label">Матчи</div>
+                <div className="value">{profile.matchesPlayed}</div>
               </div>
             </div>
           </div>
         </CardContent>
       </Card>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Достижения */}
-        <Card className="border-border bg-card/50 backdrop-blur lg:col-span-2">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
+        <Card className="border-border bg-card/50 backdrop-blur xl:col-span-2">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <Trophy className="w-5 h-5 text-primary" />
@@ -95,21 +105,19 @@ export default function PlayerProfile({
           </CardHeader>
           <CardContent>
             {profile.achievements.length === 0 ? (
-              <p className="text-muted-foreground italic text-center py-8">
-                  Одыхай, ты достижений не зслужил
-              </p>
+              <p className="text-muted-foreground text-center py-10">Пока без достижений. Сыграйте больше матчей для прогресса.</p>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {profile.achievements.map((ach, index) => {
-                  const info = achievementsMap[ach] || { icon: "🏆", desc: ach };
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {profile.achievements.map((achievement) => {
+                  const info = achievementsMap[achievement] || { icon: "🏅", desc: achievement };
                   return (
-                    <div 
-                      key={index} 
-                      className="flex items-center gap-4 p-3 bg-primary/5 border border-primary/20 rounded-lg hover:bg-primary/10 transition-colors"
+                    <div
+                      key={achievement}
+                      className="rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 flex items-start gap-3"
                     >
-                      <div className="text-3xl">{info.icon}</div>
+                      <div className="text-2xl leading-none">{info.icon}</div>
                       <div>
-                        <div className="font-semibold">{ach}</div>
+                        <div className="font-semibold">{achievement}</div>
                         <div className="text-sm text-muted-foreground">{info.desc}</div>
                       </div>
                     </div>
@@ -120,39 +128,44 @@ export default function PlayerProfile({
           </CardContent>
         </Card>
 
-        {/* Дополнительная статистика */}
         <Card className="border-border bg-card/50 backdrop-blur">
           <CardHeader>
-            <CardTitle className="text-lg">Детальная статистика</CardTitle>
+            <CardTitle className="text-lg">Форма игрока</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
-            {/* Среднее за матч */}
-            <div className="p-3 bg-background/50 rounded-lg">
-              <div className="text-xs text-muted-foreground mb-1">Среднее за матч</div>
-              <div className="text-2xl font-display font-bold text-primary">
-                {profile.matchesPlayed > 0 
-                  ? (profile.totalKills / profile.matchesPlayed).toFixed(1) 
-                  : "0"}K
+            <div className="space-y-2 rounded-xl border border-border/60 bg-background/45 p-3">
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-muted-foreground flex items-center gap-1.5"><Gauge className="h-3.5 w-3.5" /> Стабильность K/D</span>
+                <span className="font-bold">{profile.kd.toFixed(2)}</span>
               </div>
-              <div className="text-xs text-muted-foreground mt-1">убийств за матч</div>
-            </div>
-            
-            {/* Процент выживания */}
-            <div className="p-3 bg-background/50 rounded-lg">
-              <div className="text-xs text-muted-foreground mb-1">Соотношение K/D</div>
-              <div className="text-2xl font-display font-bold">
-                {profile.totalKills + profile.totalDeaths > 0 
-                  ? ((profile.totalKills / (profile.totalKills + profile.totalDeaths)) * 100).toFixed(0)
-                  : 0}%
+              <div className="h-2 rounded-full bg-border/70 overflow-hidden">
+                <div className="h-full rounded-full bg-primary" style={{ width: `${kdNormalized}%` }} />
               </div>
-              <div className="text-xs text-muted-foreground mt-1">убийств от общего числа</div>
             </div>
 
-            {/* Всего матчей */}
-            <div className="p-3 bg-background/50 rounded-lg">
-              <div className="text-xs text-muted-foreground mb-1">Всего матчей</div>
-              <div className="text-2xl font-display font-bold">{profile.matchesPlayed}</div>
-              <div className="text-xs text-muted-foreground mt-1">сыграно</div>
+            <div className="space-y-2 rounded-xl border border-border/60 bg-background/45 p-3">
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-muted-foreground flex items-center gap-1.5"><Target className="h-3.5 w-3.5" /> Средние киллы</span>
+                <span className="font-bold">{avgKills.toFixed(1)}</span>
+              </div>
+              <div className="h-2 rounded-full bg-border/70 overflow-hidden">
+                <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.min(100, Math.round(avgKills * 8))}%` }} />
+              </div>
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-border/60 bg-background/45 p-3">
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-muted-foreground flex items-center gap-1.5"><Swords className="h-3.5 w-3.5" /> Kill Share</span>
+                <span className="font-bold">{killShare.toFixed(0)}%</span>
+              </div>
+              <div className="h-2 rounded-full bg-border/70 overflow-hidden">
+                <div className="h-full rounded-full bg-violet-500" style={{ width: `${Math.round(killShare)}%` }} />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-border/60 bg-background/45 p-3 text-sm">
+              <div className="text-muted-foreground mb-1">Средние смерти за матч</div>
+              <div className="font-display font-bold text-lg">{avgDeaths.toFixed(1)}</div>
             </div>
           </CardContent>
         </Card>

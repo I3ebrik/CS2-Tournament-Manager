@@ -1,177 +1,385 @@
 import type { Express } from "express";
-import { createServer, type Server } from "http";
-import { storage } from "./storage";
+import { type Server } from "http";
+import { z } from "zod";
+import {
+  mapActionBodySchema,
+  mapResultBodySchema,
+  matchSchema,
+  setAllDataSchema,
+  teamSchema,
+  initPickbanBodySchema,
+  tournamentMetaSchema,
+} from "@shared/tournament";
+import type { IStorage } from "./storage";
+import { ApiError } from "./errors";
+import { asyncHandler, parseBody, parseParams, parseWithSchema, sendOk } from "./http";
+import {
+  getCyberShokeStatus,
+  setMatchCyberShokeLink,
+  syncCompletedMatchesByNames,
+  syncLinkedMatchesByLobbyIds,
+} from "./cybershoke";
 
-export async function registerRoutes(httpServer: Server, app: Express): Promise<Server> {
-  app.use((req, res, next) => {
-    if (req.path.startsWith("/api")) console.log(`🌐 API ${req.method} ${req.path}`);
+const idParamsSchema = z.object({
+  matchId: z.string().trim().min(1),
+});
+
+const teamParamsSchema = z.object({
+  teamId: z.string().trim().min(1),
+});
+
+const matchParamsSchema = z.object({
+  matchId: z.string().trim().min(1),
+});
+
+const readyParamsSchema = z.object({
+  matchId: z.string().trim().min(1),
+  playerId: z.string().trim().min(1),
+});
+
+const listLimitQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+});
+
+const createBackupBodySchema = z.object({
+  reason: z.string().trim().min(1).max(120).optional(),
+});
+
+const backupParamsSchema = z.object({
+  backupId: z.coerce.number().int().positive(),
+});
+
+const tournamentMetaBodySchema = z.object({
+  tournamentMeta: tournamentMetaSchema,
+});
+
+const cyberShokeSyncBodySchema = z.object({
+  cookie: z.string().trim().min(10).max(8192).optional(),
+  onlyFriends: z.boolean().optional().default(true),
+  onlyMyMatches: z.boolean().optional().default(false),
+  overwriteFinished: z.boolean().optional().default(false),
+  dryRun: z.boolean().optional().default(false),
+  onlyUnlinked: z.boolean().optional().default(true),
+  pages: z.coerce.number().int().min(1).max(10).optional(),
+});
+
+const cyberShokeLinkedSyncBodySchema = z.object({
+  cookie: z.string().trim().min(10).max(8192).optional(),
+  overwriteFinished: z.boolean().optional().default(false),
+  dryRun: z.boolean().optional().default(false),
+  matchIds: z.array(z.string().trim().min(1)).max(256).optional(),
+});
+
+const cyberShokeLinkBodySchema = z.object({
+  lobbyId: z.coerce.number().int().positive().nullable(),
+  autoSync: z.boolean().optional().default(true),
+});
+
+export async function registerRoutes(httpServer: Server, app: Express, storage: IStorage): Promise<Server> {
+  app.use((req, _res, next) => {
+    if (process.env.LOG_API_REQUEST_START === "1" && req.path.startsWith("/api")) {
+      console.log(`[api] ${req.method} ${req.path}`);
+    }
     next();
   });
 
-  // ==================== DATA ====================
-  app.get("/api/data", async (_req, res) => {
-    try { res.json(await storage.getAllData()); }
-    catch (e) { res.status(500).json({ error: "Failed to get data" }); }
-  });
+  app.get(
+    "/api/data",
+    asyncHandler(async (_req, res) => {
+      return sendOk(res, await storage.getAllData());
+    }),
+  );
 
-  app.post("/api/data", async (req, res) => {
-    try { res.json({ success: true, data: await storage.setAllData(req.body) }); }
-    catch (e) { res.status(500).json({ error: "Failed to save data" }); }
-  });
+  app.post(
+    "/api/data",
+    asyncHandler(async (req, res) => {
+      const body = parseBody(setAllDataSchema, req);
+      const data = await storage.setAllData({
+        teams: body.teams,
+        matches: body.matches,
+        tournamentMeta: body.tournamentMeta ? tournamentMetaSchema.parse(body.tournamentMeta) : undefined,
+      });
+      return sendOk(res, data);
+    }),
+  );
 
-  // ==================== TEAMS ====================
-  app.get("/api/teams", async (_req, res) => {
-    try { res.json(await storage.getTeams()); }
-    catch (e) { res.status(500).json({ error: "Failed to get teams" }); }
-  });
+  app.get(
+    "/api/tournament/meta",
+    asyncHandler(async (_req, res) => {
+      return sendOk(res, await storage.getTournamentMeta());
+    }),
+  );
 
-  app.post("/api/teams", async (req, res) => {
-    try { await storage.setTeams(req.body); res.json({ success: true }); }
-    catch (e) { res.status(500).json({ error: "Failed to save teams" }); }
-  });
+  app.post(
+    "/api/tournament/meta",
+    asyncHandler(async (req, res) => {
+      const body = parseBody(tournamentMetaBodySchema, req);
+      const meta = await storage.setTournamentMeta(tournamentMetaSchema.parse(body.tournamentMeta));
+      return sendOk(res, meta);
+    }),
+  );
 
-  app.post("/api/teams/add", async (req, res) => {
-    try {
+  app.get(
+    "/api/backups",
+    asyncHandler(async (req, res) => {
+      const { limit } = parseWithSchema(listLimitQuerySchema, req.query, "Query params are invalid");
+      const backups = await storage.listBackups(limit);
+      return sendOk(res, backups);
+    }),
+  );
+
+  app.post(
+    "/api/backups",
+    asyncHandler(async (req, res) => {
+      const body = parseBody(createBackupBodySchema, req);
+      await storage.createBackup(body.reason ?? "manual");
+      return sendOk(res, { success: true }, 201);
+    }),
+  );
+
+  app.post(
+    "/api/backups/:backupId/restore",
+    asyncHandler(async (req, res) => {
+      const { backupId } = parseParams(backupParamsSchema, req);
+      const state = await storage.restoreBackup(backupId);
+      return sendOk(res, state);
+    }),
+  );
+
+  app.get(
+    "/api/audit-logs",
+    asyncHandler(async (req, res) => {
+      const { limit } = parseWithSchema(listLimitQuerySchema, req.query, "Query params are invalid");
+      const logs = await storage.listAuditLogs(limit);
+      return sendOk(res, logs);
+    }),
+  );
+
+  app.post(
+    "/api/cybershoke/sync-completed",
+    asyncHandler(async (req, res) => {
+      const body = parseBody(cyberShokeSyncBodySchema, req);
+      const result = await syncCompletedMatchesByNames(storage, {
+        cookie: body.cookie,
+        onlyFriends: body.onlyFriends ?? true,
+        onlyMyMatches: body.onlyMyMatches ?? false,
+        overwriteFinished: body.overwriteFinished ?? false,
+        dryRun: body.dryRun ?? false,
+        onlyUnlinked: body.onlyUnlinked ?? true,
+        pages: body.pages,
+      });
+      return sendOk(res, result);
+    }),
+  );
+
+  app.get(
+    "/api/cybershoke/status",
+    asyncHandler(async (_req, res) => {
+      const status = await getCyberShokeStatus(storage);
+      return sendOk(res, status);
+    }),
+  );
+
+  app.post(
+    "/api/cybershoke/sync-linked",
+    asyncHandler(async (req, res) => {
+      const body = parseBody(cyberShokeLinkedSyncBodySchema, req);
+      const result = await syncLinkedMatchesByLobbyIds(storage, {
+        cookie: body.cookie,
+        overwriteFinished: body.overwriteFinished ?? false,
+        dryRun: body.dryRun ?? false,
+        matchIds: body.matchIds,
+      });
+      return sendOk(res, result);
+    }),
+  );
+
+  app.get(
+    "/api/teams",
+    asyncHandler(async (_req, res) => {
+      return sendOk(res, await storage.getTeams());
+    }),
+  );
+
+  app.post(
+    "/api/teams",
+    asyncHandler(async (req, res) => {
+      const teams = parseBody(z.array(teamSchema).max(128), req);
+      await storage.setTeams(teams);
+      return sendOk(res, { success: true });
+    }),
+  );
+
+  app.post(
+    "/api/teams/add",
+    asyncHandler(async (req, res) => {
+      const team = parseBody(teamSchema, req);
       const teams = await storage.getTeams();
-      await storage.setTeams([...teams, req.body]);
-      res.json({ success: true, team: req.body });
-    } catch (e) { res.status(500).json({ error: "Failed to add team" }); }
-  });
+      await storage.setTeams([...teams, team]);
+      return sendOk(res, team, 201);
+    }),
+  );
 
-  app.put("/api/teams/:teamId", async (req, res) => {
-    try {
-      const teams = await storage.getTeams();
-      await storage.setTeams(teams.map(t => t.id === req.params.teamId ? req.body : t));
-      res.json({ success: true });
-    } catch (e) { res.status(500).json({ error: "Failed to update team" }); }
-  });
+  app.put(
+    "/api/teams/:teamId",
+    asyncHandler(async (req, res) => {
+      const { teamId } = parseParams(teamParamsSchema, req);
+      const team = parseBody(teamSchema, req);
 
-  app.delete("/api/teams/:teamId", async (req, res) => {
-    try {
-      const teams = await storage.getTeams();
-      await storage.setTeams(teams.filter(t => t.id !== req.params.teamId));
-      res.json({ success: true });
-    } catch (e) { res.status(500).json({ error: "Failed to delete team" }); }
-  });
-
-  // ==================== MATCHES ====================
-  app.get("/api/matches", async (_req, res) => {
-    try { res.json(await storage.getMatches()); }
-    catch (e) { res.status(500).json({ error: "Failed to get matches" }); }
-  });
-
-  app.post("/api/matches", async (req, res) => {
-    try { await storage.setMatches(req.body); res.json({ success: true }); }
-    catch (e) { res.status(500).json({ error: "Failed to save matches" }); }
-  });
-
-  app.put("/api/matches/:matchId", async (req, res) => {
-    try {
-      const matches = await storage.getMatches();
-      await storage.setMatches(matches.map(m => m.id === req.params.matchId ? req.body : m));
-      res.json({ success: true });
-    } catch (e) { res.status(500).json({ error: "Failed to update match" }); }
-  });
-
-  // ==================== READY (legacy — оставляем для совместимости) ====================
-  app.post("/api/ready/:matchId/:playerId", async (req, res) => {
-    try {
-      const { matchId, playerId } = req.params;
-      // Пробуем через новый pickban стейт
-      try {
-        const state = await storage.setPlayerReady(matchId, playerId);
-        return res.json({ ok: true, readyPlayers: state.readyPlayers });
-      } catch {
-        // Fallback: старый способ через match.readyPlayers
-        const matches = await storage.getMatches();
-        const updated = matches.map((m: any) =>
-          m.id !== matchId ? m : { ...m, readyPlayers: { ...(m.readyPlayers ?? {}), [playerId]: true } }
-        );
-        await storage.setMatches(updated);
-        const m = updated.find((m: any) => m.id === matchId);
-        return res.json({ ok: true, readyPlayers: m?.readyPlayers ?? {} });
+      if (team.id !== teamId) {
+        throw new ApiError(400, "VALIDATION_ERROR", "teamId in URL must match team.id in body");
       }
-    } catch (e) { res.status(500).json({ error: "Failed to set ready" }); }
-  });
 
-  app.delete("/api/ready/:matchId", async (req, res) => {
-    try {
-      await storage.resetPickban(req.params.matchId);
-      res.json({ ok: true });
-    } catch (e) { res.status(500).json({ error: "Failed to reset ready" }); }
-  });
+      const teams = await storage.getTeams();
+      await storage.setTeams(teams.map((item) => (item.id === teamId ? team : item)));
+      return sendOk(res, { success: true });
+    }),
+  );
 
-  // ==================== PICKBAN ====================
+  app.delete(
+    "/api/teams/:teamId",
+    asyncHandler(async (req, res) => {
+      const { teamId } = parseParams(teamParamsSchema, req);
+      const teams = await storage.getTeams();
+      await storage.setTeams(teams.filter((team) => team.id !== teamId));
+      return sendOk(res, { success: true });
+    }),
+  );
 
-  // Инициализировать пик/бан для матча
-  // POST /api/pickban/:matchId/init  { teamAId, teamBId }
-  app.post("/api/pickban/:matchId/init", async (req, res) => {
-    try {
-      const { matchId } = req.params;
-      const { teamAId, teamBId } = req.body;
-      const state = await storage.initPickban(matchId, teamAId, teamBId);
-      res.json(state);
-    } catch (e: any) { res.status(500).json({ error: e.message }); }
-  });
+  app.get(
+    "/api/matches",
+    asyncHandler(async (_req, res) => {
+      return sendOk(res, await storage.getMatches());
+    }),
+  );
 
-  // Сбросить пик/бан
-  // POST /api/pickban/:matchId/reset
-  app.post("/api/pickban/:matchId/reset", async (req, res) => {
-    try {
-      const state = await storage.resetPickban(req.params.matchId);
-      res.json(state);
-    } catch (e: any) { res.status(500).json({ error: e.message }); }
-  });
+  app.post(
+    "/api/matches",
+    asyncHandler(async (req, res) => {
+      const matches = parseBody(z.array(matchSchema).max(512), req);
+      await storage.setMatches(matches);
+      return sendOk(res, { success: true });
+    }),
+  );
 
-  // Отметить игрока готовым
-  // POST /api/pickban/:matchId/ready/:playerId
-  app.post("/api/pickban/:matchId/ready/:playerId", async (req, res) => {
-    try {
-      const { matchId, playerId } = req.params;
+  app.put(
+    "/api/matches/:matchId",
+    asyncHandler(async (req, res) => {
+      const { matchId } = parseParams(matchParamsSchema, req);
+      const match = parseBody(matchSchema, req);
+
+      if (match.id !== matchId) {
+        throw new ApiError(400, "VALIDATION_ERROR", "matchId in URL must match match.id in body");
+      }
+
+      const matches = await storage.getMatches();
+      await storage.setMatches(matches.map((item) => (item.id === matchId ? match : item)));
+      return sendOk(res, { success: true });
+    }),
+  );
+
+  app.post(
+    "/api/matches/:matchId/cybershoke-link",
+    asyncHandler(async (req, res) => {
+      const { matchId } = parseParams(matchParamsSchema, req);
+      const body = parseBody(cyberShokeLinkBodySchema, req);
+      const updated = await setMatchCyberShokeLink(storage, matchId, {
+        lobbyId: body.lobbyId,
+        autoSync: body.autoSync ?? true,
+      });
+      return sendOk(res, updated);
+    }),
+  );
+
+  app.post(
+    "/api/ready/:matchId/:playerId",
+    asyncHandler(async (req, res) => {
+      const { matchId, playerId } = parseParams(readyParamsSchema, req);
       const state = await storage.setPlayerReady(matchId, playerId);
-      res.json(state);
-    } catch (e: any) { res.status(500).json({ error: e.message }); }
-  });
+      return sendOk(res, { readyPlayers: state.readyPlayers });
+    }),
+  );
 
-  // Запустить пик/бан (все готовы)
-  // POST /api/pickban/:matchId/start
-  app.post("/api/pickban/:matchId/start", async (req, res) => {
-    try {
-      const state = await storage.startPickban(req.params.matchId);
-      res.json(state);
-    } catch (e: any) { res.status(500).json({ error: e.message }); }
-  });
+  app.delete(
+    "/api/ready/:matchId",
+    asyncHandler(async (req, res) => {
+      const { matchId } = parseParams(idParamsSchema, req);
+      await storage.resetPickban(matchId);
+      return sendOk(res, { success: true });
+    }),
+  );
 
-  // Действие: бан или пик карты
-  // POST /api/pickban/:matchId/action  { mapName }
-  app.post("/api/pickban/:matchId/action", async (req, res) => {
-    try {
-      const { mapName } = req.body;
-      if (!mapName) return res.status(400).json({ error: "mapName required" });
-      const state = await storage.doMapAction(req.params.matchId, mapName);
-      res.json(state);
-    } catch (e: any) { res.status(500).json({ error: e.message }); }
-  });
+  app.post(
+    "/api/pickban/:matchId/init",
+    asyncHandler(async (req, res) => {
+      const { matchId } = parseParams(idParamsSchema, req);
+      const body = parseBody(initPickbanBodySchema, req);
+      const state = await storage.initPickban(matchId, body.teamAId, body.teamBId);
+      return sendOk(res, state);
+    }),
+  );
 
-  // Сохранить результат карты (обновить currentMapIndex)
-  // POST /api/pickban/:matchId/mapresult  { mapIndex }
-  app.post("/api/pickban/:matchId/mapresult", async (req, res) => {
-    try {
-      const { mapIndex } = req.body;
-      const state = await storage.saveMapResult(req.params.matchId, mapIndex);
-      res.json(state);
-    } catch (e: any) { res.status(500).json({ error: e.message }); }
-  });
+  app.post(
+    "/api/pickban/:matchId/reset",
+    asyncHandler(async (req, res) => {
+      const { matchId } = parseParams(idParamsSchema, req);
+      const state = await storage.resetPickban(matchId);
+      return sendOk(res, state);
+    }),
+  );
 
-  // ==================== UTILITY ====================
-  app.get("/api/users", async (_req, res) => res.json([]));
+  app.post(
+    "/api/pickban/:matchId/ready/:playerId",
+    asyncHandler(async (req, res) => {
+      const { matchId, playerId } = parseParams(readyParamsSchema, req);
+      const state = await storage.setPlayerReady(matchId, playerId);
+      return sendOk(res, state);
+    }),
+  );
 
-  app.post("/api/clear", async (_req, res) => {
-    try { await storage.clearAllData(); res.json({ success: true }); }
-    catch (e) { res.status(500).json({ error: "Failed to clear data" }); }
-  });
+  app.post(
+    "/api/pickban/:matchId/start",
+    asyncHandler(async (req, res) => {
+      const { matchId } = parseParams(idParamsSchema, req);
+      const state = await storage.startPickban(matchId);
+      return sendOk(res, state);
+    }),
+  );
 
-  app.get("/api/health", (_req, res) => res.json({ status: "ok", timestamp: Date.now() }));
+  app.post(
+    "/api/pickban/:matchId/action",
+    asyncHandler(async (req, res) => {
+      const { matchId } = parseParams(idParamsSchema, req);
+      const body = parseBody(mapActionBodySchema, req);
+      const state = await storage.doMapAction(matchId, body.mapName);
+      return sendOk(res, state);
+    }),
+  );
+
+  app.post(
+    "/api/pickban/:matchId/mapresult",
+    asyncHandler(async (req, res) => {
+      const { matchId } = parseParams(idParamsSchema, req);
+      const body = parseBody(mapResultBodySchema, req);
+      const state = await storage.saveMapResult(matchId, body.mapIndex);
+      return sendOk(res, state);
+    }),
+  );
+
+  app.post(
+    "/api/clear",
+    asyncHandler(async (_req, res) => {
+      await storage.clearAllData();
+      return sendOk(res, { success: true });
+    }),
+  );
+
+  app.get(
+    "/api/health",
+    asyncHandler(async (_req, res) => {
+      return sendOk(res, { status: "ok", timestamp: Date.now() });
+    }),
+  );
 
   return httpServer;
 }
